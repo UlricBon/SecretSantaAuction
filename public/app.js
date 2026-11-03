@@ -1,0 +1,940 @@
+const app = document.querySelector("#app");
+const sessionKey = "secret-santa-session";
+const refreshIntervalMs = 2500;
+let session = readSession();
+let loginMode = "participant";
+let latestNotice = null;
+let pollingTimer = null;
+let addParticipantFormOpen = null;
+let profileFormOpen = false;
+let wheelSpinning = false;
+const expandedParticipantDetails = new Set();
+
+function readSession() {
+  try {
+    const raw = localStorage.getItem(sessionKey);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderWheel(candidates, gamePhase = 1) {
+  const colors = ["#b94b3f", "#d7a84d", "#496b54", "#eee0b9", "#6f8790", "#ce8152"];
+  const center = 180;
+  const radius = 172;
+  const segmentAngle = 360 / candidates.length;
+  const fontSize = Math.max(8, Math.min(15, 120 / candidates.length));
+  const maxCharacters = Math.max(4, Math.floor(120 / fontSize));
+  const sectors = candidates.map((candidate, index) => {
+    const startAngle = -90 + index * segmentAngle;
+    const endAngle = startAngle + segmentAngle;
+    const middleAngle = (startAngle + endAngle) / 2;
+    const startRadians = (startAngle * Math.PI) / 180;
+    const endRadians = (endAngle * Math.PI) / 180;
+    const labelRadians = (middleAngle * Math.PI) / 180;
+    const startX = center + radius * Math.cos(startRadians);
+    const startY = center + radius * Math.sin(startRadians);
+    const endX = center + radius * Math.cos(endRadians);
+    const endY = center + radius * Math.sin(endRadians);
+    const labelRadius = radius * 0.62;
+    const labelX = center + labelRadius * Math.cos(labelRadians);
+    const labelY = center + labelRadius * Math.sin(labelRadians);
+    const label = candidate.name.length > maxCharacters
+      ? `${candidate.name.slice(0, maxCharacters - 1)}…`
+      : candidate.name;
+    return `
+      <path d="M ${center} ${center} L ${startX} ${startY} A ${radius} ${radius} 0 ${segmentAngle > 180 ? 1 : 0} 1 ${endX} ${endY} Z" fill="${colors[index % colors.length]}" stroke="#fffdf7" stroke-width="2"></path>
+      <text data-gift-id="${escapeHtml(candidate.id)}" x="${labelX}" y="${labelY}" transform="rotate(${middleAngle} ${labelX} ${labelY})" font-size="${fontSize}" fill="${index % colors.length === 3 ? "#17251f" : "#ffffff"}" text-anchor="middle" dominant-baseline="middle"><title>${escapeHtml(candidate.name)}</title>${escapeHtml(label)}</text>`;
+  }).join("");
+  return `
+    <div class="wheel-wrap">
+      <div class="wheel-stage">
+        <div class="wheel-pointer" aria-hidden="true"></div>
+        <div class="wheel" id="wheel" role="img" aria-label="Spin wheel with ${candidates.length} participant gift names">
+          <svg viewBox="0 0 360 360" aria-hidden="true">${sectors}</svg>
+          <div class="wheel-hub">SPIN</div>
+        </div>
+      </div>
+      <p id="wheel-result" class="wheel-result" aria-live="polite">${gamePhase === 2 ? "Spin to pick the next opened gift and its auctioneer." : "Spin to pick the first gift auctioneer."}</p>
+    </div>`;
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+  const response = await fetch(path, {
+    ...options,
+    headers: { ...headers, ...options.headers },
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 401 && session) {
+      signOut(false);
+    }
+    throw new Error(payload.error || "Something went wrong.");
+  }
+  return payload;
+}
+
+function setSession(nextSession) {
+  session = nextSession;
+  localStorage.setItem(sessionKey, JSON.stringify(session));
+  startPolling();
+}
+
+function stopPolling() {
+  if (pollingTimer) clearInterval(pollingTimer);
+  pollingTimer = null;
+}
+
+function startPolling() {
+  stopPolling();
+  pollingTimer = setInterval(() => loadDashboard(true), refreshIntervalMs);
+}
+
+function noticeHtml() {
+  if (!latestNotice) return "";
+  const notice = `<div class="${latestNotice.kind}">${escapeHtml(latestNotice.message)}</div>`;
+  latestNotice = null;
+  return notice;
+}
+
+function signOut(sendRequest = true) {
+  stopPolling();
+  if (sendRequest && session?.token) {
+    api("/api/logout", { method: "POST" }).catch(() => {});
+  }
+  session = null;
+  localStorage.removeItem(sessionKey);
+  renderLogin();
+}
+
+function renderLogin(error = "", values = {}) {
+  stopPolling();
+  const participantFields = loginMode === "participant";
+  app.innerHTML = `
+    <div class="login-layout">
+      <section class="intro">
+        <p class="eyebrow">A little holiday competition</p>
+        <h1>Secret Santa<br>Auction</h1>
+        <p class="intro-copy">A cozy little gift auction for your favorite people. Participants can sign in with their name; admins use their access code.</p>
+      </section>
+      <section class="card login-card">
+        <div class="mode-switch" aria-label="Choose sign-in type">
+          <button type="button" data-mode="participant" class="${participantFields ? "active" : ""}">Participant</button>
+          <button type="button" data-mode="admin" class="${participantFields ? "" : "active"}">Admin</button>
+        </div>
+        <form id="login-form">
+          ${participantFields ? `
+            <div class="field">
+              <label for="login-name">Your name</label>
+              <input id="login-name" name="name" autocomplete="username" maxlength="40" value="${escapeHtml(values.name || "")}" required>
+            </div>` : ""}
+          ${participantFields ? "" : `
+            <div class="field">
+              <label for="login-code">Admin access code</label>
+              <div class="code-input">
+                <input id="login-code" name="code" type="password" autocomplete="current-password" autocapitalize="characters" spellcheck="false" value="${escapeHtml(values.code || "")}" required>
+                <button class="button secondary small" type="button" id="toggle-code-visibility" aria-pressed="false">Show</button>
+              </div>
+            </div>`}
+          <button class="button full" type="submit">Sign in</button>
+          ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
+          ${participantFields ? "" : `<p class="subtle">The admin code is printed in the server terminal the first time the app starts.</p>`}
+        </form>
+      </section>
+    </div>`;
+
+  app.querySelectorAll("[data-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      loginMode = button.dataset.mode;
+      renderLogin();
+    });
+  });
+  app.querySelector("#toggle-code-visibility")?.addEventListener("click", (event) => {
+    const input = app.querySelector("#login-code");
+    const isVisible = input.type === "text";
+    input.type = isVisible ? "password" : "text";
+    event.currentTarget.textContent = isVisible ? "Show" : "Hide";
+    event.currentTarget.setAttribute("aria-pressed", String(!isVisible));
+  });
+  app.querySelector("#login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const endpoint = participantFields
+      ? "/api/login/participant"
+      : "/api/login/admin";
+    try {
+      const result = await api(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+          ...(participantFields ? {} : { code: form.get("code") }),
+        }),
+      });
+      setSession({ token: result.token, role: result.role });
+      await loadDashboard();
+    } catch (loginError) {
+      renderLogin(loginError.message, {
+        name: form.get("name"),
+        code: form.get("code"),
+      });
+    }
+  });
+}
+
+function topbar(roleLabel) {
+  return `
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">✦</div>
+        <h1>Secret Santa Auction</h1>
+      </div>
+      <div class="topbar-actions">
+        ${roleLabel === "Admin" ? `<button class="button danger small" type="button" id="reset-game">Reset game</button>` : ""}
+        <span class="subtle">${escapeHtml(roleLabel)}</span>
+        <button class="button secondary small" type="button" id="sign-out">Sign out</button>
+      </div>
+    </header>`;
+}
+
+function wireSignOut() {
+  document.querySelector("#sign-out")?.addEventListener("click", () => signOut());
+}
+
+function renderParticipantRow(participant, canDelete) {
+  const ready = Boolean(participant.ready);
+  return `
+    <article class="participant-row" data-participant-id="${escapeHtml(participant.id)}">
+      <div class="participant-name">
+        <strong>${escapeHtml(participant.name)}</strong>
+        <span class="readiness ${ready ? "ready" : "pending"}" data-ready-state>
+          ${ready ? "Ready" : "Needs details"}
+        </span>
+      </div>
+      <details class="participant-details" data-details-id="${escapeHtml(participant.id)}" ${expandedParticipantDetails.has(participant.id) ? "open" : ""}>
+        <summary>View details</summary>
+        <div class="participant-detail-content">
+          ${ready ? `
+            <p><strong>Gift hint:</strong> ${escapeHtml(participant.giftHint)}</p>
+            <p><strong>Person drawn:</strong> ${escapeHtml(participant.drawnName)}</p>
+          ` : `<p class="subtle">This participant has not entered both details yet.</p>`}
+        </div>
+      </details>
+      ${canDelete ? `
+        <div class="participant-actions">
+          <button class="button danger small delete-participant" type="button" data-id="${escapeHtml(participant.id)}" data-name="${escapeHtml(participant.name)}">Delete</button>
+        </div>
+      ` : ""}
+    </article>`;
+}
+
+function renderAdminAuction(auction, state) {
+  if (!auction) {
+    if (state.gameComplete) {
+      return `
+        <p class="success">Round 2 is complete. Everyone has a gift, and all auctions are finished.</p>
+        <p class="muted">Use Reset game if you want to run the game again.</p>`;
+    }
+    const isFinalPair = state.nextAuctionKind === "final";
+    const isSpinRound = state.canStartAuction && !isFinalPair;
+    const finalGiftPreview = isFinalPair
+      ? state.remainingGiftIds
+        .map((giftId) => state.participants.find((participant) => participant.id === giftId))
+        .filter(Boolean)
+        .map((gift) => `
+          <article class="auction-gift">
+            <p class="gift-owner">Final gift</p>
+            <h3>${escapeHtml(gift.name)}'s gift</h3>
+            <p class="gift-hint">${escapeHtml(gift.giftHint)}</p>
+          </article>`)
+        .join("")
+      : "";
+    const buttonLabel = state.participants.length < 2
+      ? "Add at least 2 participants"
+      : state.incompleteProfileCount > 0
+        ? "Waiting for gift details"
+        : isFinalPair
+          ? "Offer final two gifts"
+          : "Spin & start auction";
+    return `
+      <p class="auction-status">${state.gamePhase === 2
+        ? isFinalPair
+          ? "Round 2 · The last two opened gifts will be offered together. New winners replace their Round 1 gifts."
+          : "Round 2 · Spin to choose an opened gift; its Round 1 recipient is the auctioneer. A win replaces your Round 1 gift."
+        : isFinalPair
+          ? "The last two gifts will be offered together."
+          : "Round 1 · Spin to choose which gift goes up first."}</p>
+      ${state.incompleteProfileCount > 0
+        ? `<p class="notice" data-profile-readiness>${state.incompleteProfileCount} participant${state.incompleteProfileCount === 1 ? " still needs" : "s still need"} to enter gift details before the auction can start.</p>`
+        : ""}
+      ${isSpinRound
+        ? renderWheel(state.wheelCandidates, state.gamePhase)
+        : isFinalPair
+          ? `<p class="notice">No spin is needed. Both remaining gifts will be offered together.</p><div class="final-gift-preview">${finalGiftPreview}</div>`
+          : ""}
+      <button class="button full" id="start-auction" type="button" data-spin="${isSpinRound}" ${state.canStartAuction ? "" : "disabled"}>
+        ${buttonLabel}
+      </button>`;
+  }
+  const gifts = auction.gifts.map((gift) => {
+    const highBid = auction.highBids.find((bid) => bid.giftId === gift.id);
+    return `
+      <div class="auction-gift ${highBid.bidderName ? "current-high-bid" : ""}">
+        <p class="gift-owner">${auction.kind === "final"
+          ? "Final gift"
+          : auction.phase === 2
+            ? `Opened gift · Round 1 recipient: ${escapeHtml(auction.auctioneerName || "")}`
+            : "Gift on the block"}</p>
+        <h3>${escapeHtml(gift.ownerName)}'s gift</h3>
+        <p class="gift-hint">${escapeHtml(gift.hint)}</p>
+        ${auction.kind === "final" && highBid.bonusParticipantName
+          ? `<p class="bid-bonus">+$${highBid.bonusAmount} bidding advantage for ${escapeHtml(highBid.bonusParticipantName)} on this gift only.</p>`
+          : ""}
+        <div class="bid-info">
+          ${highBid.bidderName
+            ? `<span class="high-bid-highlight">Current high bid: <strong>$${highBid.amount}</strong> by <strong>${escapeHtml(highBid.bidderName)}</strong></span>`
+            : `<span>Current high bid: <strong>$${highBid.amount}</strong></span>`}
+          <span>Next bid: <strong>$${highBid.minimumNextBid}</strong></span>
+        </div>
+      </div>`;
+  }).join("");
+  const noBids = auction.highBids.every((bid) => bid.amount === 0);
+  const waitingForAutoAward =
+    auction.phase === 2 && auction.kind === "single" && noBids;
+  const autoAwardSeconds = waitingForAutoAward && auction.autoAwardAt
+    ? Math.max(0, Math.ceil((Date.parse(auction.autoAwardAt) - Date.now()) / 1000))
+    : null;
+  return `
+    <p class="auction-status">${auction.kind === "final"
+      ? `${auction.phase === 2 ? "Round 2 · " : ""}Final two gifts · both close together`
+      : auction.phase === 2
+        ? `Round 2 auctioneer: ${escapeHtml(auction.auctioneerName || "")} · they received this opened gift in Round 1.`
+        : `Auctioneer: ${escapeHtml(auction.auctioneerName || auction.gifts[0].ownerName)} · their gift is on the block.`}</p>
+    ${auction.bonusParticipantName
+      ? `<p class="bid-bonus">+$${auction.bonusAmount} bidding advantage for ${escapeHtml(auction.bonusParticipantName)} on this gift. The amount above $${auction.bonusAmount} is deducted if they win.</p>`
+      : ""}
+    ${waitingForAutoAward
+      ? `<p class="notice">If no one bids within 20 seconds, this gift will go to the auctioneer${autoAwardSeconds === null ? "" : ` in ${autoAwardSeconds} seconds`}.</p>`
+      : ""}
+    ${gifts}
+    ${auction.kind === "final" ? `<p class="notice">The highest bid wins the exact gift it was placed on. The other remaining participant gets the other gift; losing bids are not charged.</p>` : ""}
+    <button class="button danger full" id="close-auction" type="button" ${noBids && (auction.phase === 1 || auction.kind === "single") ? "disabled" : ""}>Close bidding</button>
+    <button class="button secondary full" id="cancel-auction" type="button">
+      ${auction.kind === "final" ? "Cancel final round" : "Reset spin"}
+    </button>`;
+}
+
+function renderHistory(auctions) {
+  if (!auctions.length) return `<p class="empty-state">No auction rounds yet.</p>`;
+  const rows = auctions.map((auction) => {
+    const outcomes = auction.results.length
+      ? auction.results.map((result) =>
+        `${escapeHtml(result.winnerName)} won ${escapeHtml(result.gift.ownerName)}'s gift for $${result.amount}${result.bonusUsed ? ` (bid $${result.winningBid}; $${result.bonusUsed} advantage)` : ""}`,
+      ).join("<br>")
+      : "No gift was awarded";
+    const penalties = auction.penalties.length
+      ? auction.penalties.map((penalty) =>
+        `${escapeHtml(penalty.participantName)} −$${penalty.amount}`,
+      ).join("<br>")
+      : "—";
+    return `<tr><td>${auction.round}</td><td>${outcomes}</td><td>${penalties}</td></tr>`;
+  }).join("");
+  return `
+    <div class="table-wrap">
+      <table class="history-table">
+        <thead><tr><th>Round</th><th>Result</th><th>Penalties</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>`;
+}
+
+function renderAdmin(state) {
+  if (wheelSpinning) return;
+  if (!state.gameStarted && document.activeElement?.closest("#add-participant")) {
+    updateAdminReadiness(state);
+    return;
+  }
+  const notice = noticeHtml();
+  if (addParticipantFormOpen === null) {
+    addParticipantFormOpen = state.participants.length === 0;
+  }
+  const showAddParticipantForm = addParticipantFormOpen;
+  const wheelReady =
+    state.canStartAuction &&
+    !state.activeAuction &&
+    state.nextAuctionKind === "single" &&
+    state.wheelCandidates.length > 0;
+  const activeAuction = Boolean(state.activeAuction);
+  const gameStarted = state.gameStarted;
+  const participantList = state.participants.length
+    ? state.participants
+      .map((participant) => renderParticipantRow(participant, state.canAddParticipants))
+      .join("")
+    : `<p class="empty-state">Add your friends to start setting up the game.</p>`;
+  const statsHtml = gameStarted ? "" : `
+    <div class="stats">
+      <div class="stat"><strong>${state.participants.length}</strong><span>participants</span></div>
+      <div class="stat"><strong>${state.round}</strong><span>rounds completed</span></div>
+      <div class="stat"><strong>${state.remainingGiftIds.length}</strong><span>gifts remaining</span></div>
+    </div>`;
+  const addParticipantForm = showAddParticipantForm ? `
+    <form id="add-participant" class="participant-form">
+      <div class="field"><label for="new-name">Participant name</label><input id="new-name" name="name" maxlength="40" required></div>
+      <button class="button" type="submit">Create participant</button>
+    </form>` : "";
+  const participantControls = state.canAddParticipants ? `
+    <button class="button secondary" id="toggle-add-participant" type="button" aria-expanded="${showAddParticipantForm}">
+      ${showAddParticipantForm ? "Hide form" : "Add participant"}
+    </button>
+    ${addParticipantForm}` : "";
+  const participantCard = gameStarted ? "" : `
+    <section class="card">
+      <div class="section-heading">
+        <div><p class="eyebrow">The guest list</p><h2>Participants</h2></div>
+        <span class="subtle">${state.canAddParticipants ? "Setup" : "Game in progress"}</span>
+      </div>
+      <div class="participant-list">${participantList}</div>
+      ${participantControls}
+    </section>`;
+  const historyCard = gameStarted ? "" : `
+    <section class="card">
+      <p class="eyebrow">The paper trail</p>
+      <h2>Recent rounds</h2>
+      ${renderHistory(state.recentAuctions)}
+    </section>`;
+  app.innerHTML = `
+    ${topbar("Admin")}
+    ${notice}
+    ${statsHtml}
+    <div class="dashboard-grid ${wheelReady ? "wheel-ready" : ""} ${activeAuction ? "auction-active" : ""} ${gameStarted ? "game-focused" : ""}">
+      ${participantCard}
+      <div class="right-column">
+        <section class="card auction-card">
+          <p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "Round 1 · game controls"}</p>
+          <h2>${state.activeAuction ? "Current auction" : "Ready for a round?"}</h2>
+          ${renderAdminAuction(state.activeAuction, state)}
+        </section>
+        ${historyCard}
+      </div>
+    </div>`;
+  wireSignOut();
+  wireAdminActions();
+}
+
+function wireAdminActions() {
+  document.querySelector("#reset-game")?.addEventListener("click", async (event) => {
+    if (!window.confirm("Reset the game? This deletes all auction rounds, bids, and results; resets balances and penalties; and unlocks participant setup. Participant names and gift details will be kept. This cannot be undone.")) {
+      return;
+    }
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { reset } = await api("/api/admin/game/reset", { method: "POST" });
+      latestNotice = {
+        message: `Game reset. ${reset.discardedAuctions} auction round${reset.discardedAuctions === 1 ? "" : "s"} and ${reset.discardedBids} bid${reset.discardedBids === 1 ? "" : "s"} cleared. Participant names and gift details were kept.`,
+        kind: "success",
+      };
+      wheelSpinning = false;
+      await loadDashboard();
+    } catch (error) {
+      button.disabled = false;
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+
+  document.querySelectorAll(".participant-details").forEach((details) => {
+    details.addEventListener("toggle", () => {
+      const participantId = details.dataset.detailsId;
+      if (details.open) {
+        expandedParticipantDetails.add(participantId);
+      } else {
+        expandedParticipantDetails.delete(participantId);
+      }
+    });
+  });
+
+  document.querySelector("#toggle-add-participant")?.addEventListener("click", () => {
+    const button = document.querySelector("#toggle-add-participant");
+    addParticipantFormOpen = button.getAttribute("aria-expanded") !== "true";
+    loadDashboard();
+  });
+
+  document.querySelector("#add-participant")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector("button[type=submit]");
+    button.disabled = true;
+    const form = new FormData(event.currentTarget);
+    try {
+      const { participant } = await api("/api/admin/participants", {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+        }),
+      });
+      latestNotice = {
+        message: `${participant.name} was added. They can sign in using their name.`,
+        kind: "success",
+      };
+      document.activeElement?.blur();
+      await loadDashboard();
+    } catch (error) {
+      button.disabled = false;
+      event.currentTarget.insertAdjacentHTML("beforeend", `<p class="error">${escapeHtml(error.message)}</p>`);
+    }
+  });
+
+  document.querySelector("#start-auction")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const shouldSpin = button.dataset.spin === "true";
+    const wheel = shouldSpin ? document.querySelector("#wheel") : null;
+    const resultLabel = document.querySelector("#wheel-result");
+    wheelSpinning = shouldSpin;
+    try {
+      const { auction } = await api("/api/admin/auction/start", { method: "POST" });
+      if (wheel) {
+        const selectedGift = auction.gifts[0];
+        const labels = [...wheel.querySelectorAll("text[data-gift-id]")];
+        const selectedIndex = labels.findIndex(
+          (label) => label.dataset.giftId === selectedGift.id,
+        );
+        if (selectedIndex === -1) {
+          throw new Error("The selected gift was not on the spin wheel. Refresh and try again.");
+        }
+        const segmentAngle = 360 / labels.length;
+        const middleAngle = -90 + (selectedIndex + 0.5) * segmentAngle;
+        const landingAngle = ((-middleAngle) % 360 + 360) % 360;
+        wheel.style.setProperty("--spin-rotation", `${1800 + landingAngle}deg`);
+        wheel.style.transform = "rotate(0deg)";
+        wheel.classList.remove("spinning");
+        void wheel.offsetWidth;
+        wheel.classList.add("spinning");
+        if (resultLabel) resultLabel.textContent = "The wheel is spinning…";
+        await new Promise((resolve) => {
+          wheel.addEventListener("animationend", resolve, { once: true });
+          setTimeout(resolve, 5600);
+        });
+        if (resultLabel) {
+          resultLabel.textContent = auction.phase === 2
+            ? `Round 2 auctioneer: ${auction.auctioneerName} — ${selectedGift.ownerName}'s opened gift is up!`
+            : `Auctioneer: ${auction.auctioneerName || selectedGift.ownerName} — their gift is up first!`;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1400));
+      }
+      wheelSpinning = false;
+      await loadDashboard();
+    } catch (error) {
+      wheelSpinning = false;
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+
+  document.querySelector("#cancel-auction")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (!window.confirm("Cancel this round and return to the spin wheel? Any bids will be removed; balances and penalties will not change.")) {
+      return;
+    }
+    button.disabled = true;
+    try {
+      const { auction } = await api("/api/admin/auction/cancel", { method: "POST" });
+      latestNotice = {
+        message: auction.discardedBids
+          ? `Round cancelled. ${auction.discardedBids} bid${auction.discardedBids === 1 ? "" : "s"} discarded; balances and penalties were unchanged.`
+          : "Round cancelled. No bids were discarded, and balances and penalties were unchanged.",
+        kind: "success",
+      };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+
+  document.querySelector("#close-auction")?.addEventListener("click", (event) =>
+    closeAuctionFromButton(
+      event.currentTarget,
+      "/api/admin/auction/close",
+      ".auction-card",
+    ),
+  );
+
+  document.querySelectorAll(".delete-participant").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const participantName = button.dataset.name;
+      if (!window.confirm(`Delete ${participantName}? This cannot be undone.`)) {
+        return;
+      }
+      button.disabled = true;
+      try {
+        await api(`/api/admin/participants/${encodeURIComponent(button.dataset.id)}`, {
+          method: "DELETE",
+        });
+        latestNotice = {
+          message: `${participantName} was removed from the participant list.`,
+          kind: "success",
+        };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+  });
+}
+
+function updateAdminReadiness(state) {
+  for (const participant of state.participants) {
+    const row = document.querySelector(
+      `.participant-row[data-participant-id="${CSS.escape(participant.id)}"]`,
+    );
+    const indicator = row?.querySelector("[data-ready-state]");
+    if (!indicator) continue;
+    indicator.textContent = participant.ready ? "Ready" : "Needs details";
+    indicator.classList.toggle("ready", participant.ready);
+    indicator.classList.toggle("pending", !participant.ready);
+    const details = row.querySelector(".participant-detail-content");
+    if (details) {
+      details.innerHTML = participant.ready
+        ? `<p><strong>Gift hint:</strong> ${escapeHtml(participant.giftHint)}</p><p><strong>Person drawn:</strong> ${escapeHtml(participant.drawnName)}</p>`
+        : `<p class="subtle">This participant has not entered both details yet.</p>`;
+    }
+  }
+
+  const incompleteCount = state.incompleteProfileCount;
+  const notice = document.querySelector("[data-profile-readiness]");
+  if (notice) {
+    notice.hidden = incompleteCount === 0;
+    notice.textContent = incompleteCount === 1
+      ? "1 participant still needs to enter gift details before the auction can start."
+      : `${incompleteCount} participants still need to enter gift details before the auction can start.`;
+  } else if (incompleteCount > 0) {
+    const auctionCard = document.querySelector(".auction-card");
+    auctionCard?.insertAdjacentHTML(
+      "afterbegin",
+      `<p class="notice" data-profile-readiness>${incompleteCount} participants still need to enter gift details before the auction can start.</p>`,
+    );
+  }
+  const startButton = document.querySelector("#start-auction");
+  if (startButton) {
+    startButton.disabled = !state.canStartAuction;
+    startButton.textContent = state.participants.length < 2
+      ? "Add at least 2 participants"
+      : incompleteCount > 0
+        ? "Waiting for gift details"
+        : state.nextAuctionKind === "final"
+          ? "Offer final two gifts"
+        : "Spin & start auction";
+  }
+}
+
+function renderPlayerAuction(state) {
+  const auction = state.activeAuction;
+  if (!auction) {
+    if (state.gameComplete) {
+      return `<div class="card"><p class="eyebrow">Game complete</p><h2>Round 2 is finished</h2><p class="muted">Everyone has received their final gift.</p></div>`;
+    }
+    return `<div class="card"><p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "On the block"}</p><h2>Waiting for the admin</h2><p class="muted">The next gift will appear here when the admin starts an auction.</p></div>`;
+  }
+  const finalBidLocked = auction.kind === "final" &&
+    auction.highBids.some((highBid) => highBid.isCurrentBidder);
+  const giftCards = auction.gifts.map((gift) => {
+    const highBid = auction.highBids.find((bid) => bid.giftId === gift.id);
+    const ownGift = gift.id === state.participant.id;
+    const mayKeepHeldGift = auction.phase === 2 &&
+      auction.kind === "single" &&
+      auction.auctioneerId === state.participant.id &&
+      gift.id === state.participant.roundOneGiftId;
+    const heldGift = auction.phase === 2 &&
+      gift.id === state.participant.roundOneGiftId &&
+      !mayKeepHeldGift;
+    const isCurrentBidder = highBid.isCurrentBidder;
+    const canWinThisGift = (state.bidEligibleGiftIds || []).includes(gift.id);
+    const canBid = state.canBid && canWinThisGift && !ownGift && !heldGift;
+    const bidBonus = state.bidBonusByGiftId?.[gift.id] || 0;
+    const maxBid = state.participant.balance + bidBonus;
+    const canReachMinimum = highBid.minimumNextBid <= maxBid;
+    const bidLocked = isCurrentBidder || (auction.kind === "final" && finalBidLocked);
+    const canParticipateOnGift = !ownGift && (!heldGift || mayKeepHeldGift);
+    const showBidForm = (canBid || (finalBidLocked && canParticipateOnGift)) &&
+      (canReachMinimum || bidLocked);
+    return `
+      <article class="auction-gift ${bidBonus > 0 ? "bonus-eligible" : ""}">
+        <p class="gift-owner">${auction.kind === "final"
+          ? "Final gift"
+          : auction.phase === 2
+            ? `Opened gift${gift.ownerName ? ` · from ${escapeHtml(gift.ownerName)}` : ""}`
+            : "Gift on the block"}</p>
+        <h3>${escapeHtml(gift.hint)}</h3>
+        ${bidBonus > 0 ? `<p class="bid-bonus" role="status">Your drawn-person advantage: +$${bidBonus} on this gift only. If you win, only the amount above $${bidBonus} is deducted; unused bonus does not carry over.</p>` : ""}
+        <div class="bid-info">
+          <span>High bid: <strong>$${highBid.amount}</strong></span>
+          <span>Next bid: <strong>$${highBid.minimumNextBid}</strong></span>
+        </div>
+        ${isCurrentBidder ? `<p class="success">You are currently the highest bidder at $${highBid.amount}. Your bid boxes are locked until someone raises it.</p>` : ""}
+        ${ownGift ? `<p class="subtle">You cannot bid on your own gift.</p>` : ""}
+        ${heldGift ? `<p class="subtle">You cannot bid on the gift you received in Round 1.</p>` : ""}
+        ${mayKeepHeldGift && canWinThisGift ? `<p class="notice">You may bid on this gift to keep it.</p>` : ""}
+        ${!ownGift && !heldGift && !canWinThisGift ? `<p class="notice">A win on this gift would leave no valid assignment for the other participant.</p>` : ""}
+        ${showBidForm ? `
+          <form class="bid-form" data-gift-id="${escapeHtml(gift.id)}">
+            ${auction.kind === "final" ? `<input type="hidden" name="giftId" value="${escapeHtml(gift.id)}">` : ""}
+            <div class="field">
+              <label for="bid-${escapeHtml(gift.id)}">${bidLocked ? "Your final bid is leading" : highBid.amount === 0 ? "Opening bid ($50)" : `Your bid (over $${highBid.amount}, up to $${maxBid})`}</label>
+              <input id="bid-${escapeHtml(gift.id)}" name="amount" type="number" min="${highBid.minimumNextBid}" max="${Math.min(maxBid, highBid.amount === 0 ? 50 : maxBid)}" step="1" placeholder="${highBid.minimumNextBid}" ${bidLocked ? "disabled" : ""} required>
+            </div>
+            <button class="button" type="submit" ${bidLocked ? "disabled" : ""}>${bidLocked ? "Bid locked" : "Place bid"}</button>
+          </form>` : canBid
+            ? `<p class="notice">The next bid ($${highBid.minimumNextBid}) is above your available bid limit of $${maxBid}.</p>`
+            : ""}
+      </article>`;
+  }).join("");
+  const finalInfo = auction.kind === "final"
+    ? `<p class="notice">The highest bid wins the exact gift it was placed on. The other remaining participant gets the other gift. You may bid on either gift ${auction.phase === 2 ? "that is neither your own nor the one you received in Round 1" : "that is not yours"}.</p>`
+    : "";
+  const noBidMessage = !state.canBid
+    ? `<p class="notice">${state.participant.wonGiftId ? `You already won a gift in Round ${state.gamePhase}, so you can't bid again this round.` : "You are not eligible to bid on this gift."}</p>`
+    : "";
+  return `
+    <section class="card auction-card player-auction" data-auction-kind="${auction.kind}">
+      <p class="eyebrow">Round ${state.gamePhase} · Auction ${state.phaseAuctionNumber}</p>
+      <h2>${auction.phase === 2 ? "Opened gift auction" : auction.kind === "final" ? "The final two gifts" : "Your next chance"}</h2>
+      <p class="auction-status">The opening bid is $50. After that, raise the current bid by any whole-dollar amount.</p>
+      ${auction.phase === 2 ? `<p class="notice">Round 2 winners replace their Round 1 gift. Your remaining balance carries over.</p>` : ""}
+      ${auction.auctioneerName ? `<p class="notice">${escapeHtml(auction.auctioneerName)} is the auctioneer for this gift.</p>` : ""}
+      ${auction.phase === 2 && auction.kind === "single" && auction.highBids.every((bid) => bid.amount === 0)
+        ? `<p class="notice">If no one bids within 20 seconds, the gift will go to the auctioneer${auction.autoAwardAt ? ` in ${Math.max(0, Math.ceil((Date.parse(auction.autoAwardAt) - Date.now()) / 1000))} seconds` : ""}.</p>`
+        : ""}
+      ${finalBidLocked ? `<p class="success">You currently lead one of the final gifts. Both bid boxes are locked until someone raises your bid.</p>` : ""}
+      ${finalInfo}
+      ${giftCards}
+      ${noBidMessage}
+      ${state.canCloseAuction ? `<button class="button danger full" id="participant-close-auction" type="button" ${auction.phase === 1 && auction.highBids.every((bid) => bid.amount === 0) ? "disabled" : ""}>Close bidding</button>` : ""}
+    </section>`;
+}
+
+function renderProfileForm(participant, availableParticipants) {
+  const options = availableParticipants.map((entry) => `
+    <option value="${escapeHtml(entry.id)}" ${participant.drawnParticipantId === entry.id ? "selected" : ""}>${escapeHtml(entry.name)}</option>
+  `).join("");
+  return `
+    <section class="card">
+      <p class="eyebrow">${participant.profileComplete ? "Update your details" : "Finish setting up"}</p>
+      <h2>${participant.profileComplete ? "Your gift details" : "Add your gift details"}</h2>
+      <p class="muted">Only you can enter and view these details. The gift hint will be used during its auction.</p>
+      <form id="profile-form" class="participant-form">
+        <div class="field">
+          <label for="profile-hint">Hint for your gift</label>
+          <input id="profile-hint" name="giftHint" maxlength="160" value="${escapeHtml(participant.giftHint)}" required>
+        </div>
+        <div class="field">
+          <label for="profile-drawn">Person you drew</label>
+          <select id="profile-drawn" name="drawnParticipantId" required ${availableParticipants.length === 0 ? "disabled" : ""}>
+            <option value="" ${participant.drawnParticipantId ? "" : "selected"} disabled>Choose a participant</option>
+            ${options}
+          </select>
+        </div>
+        ${availableParticipants.length === 0 ? `<p class="notice">Ask the admin to add at least one other participant first.</p>` : ""}
+        <button class="button" type="submit" ${availableParticipants.length === 0 ? "disabled" : ""}>Save my details</button>
+      </form>
+    </section>`;
+}
+
+function renderPlayer(state) {
+  if (
+    document.activeElement?.closest(".bid-form") ||
+    document.activeElement?.closest("#profile-form")
+  ) return;
+  const participant = state.participant;
+  const notice = noticeHtml();
+  const gameStarted = !state.canEditProfile;
+  const showProfileForm = !gameStarted && (!participant.profileComplete || profileFormOpen);
+  app.innerHTML = `
+    ${topbar("Participant")}
+    ${notice}
+    <section class="player-hero">
+      <div>
+        <p class="eyebrow">Welcome to the auction</p>
+        <h2>${escapeHtml(participant.name)}</h2>
+        <p class="muted">Your private game details are shown below.</p>
+        ${state.gamePhase === 2 && participant.roundOneGiftName
+          ? `<p class="notice">Your Round 1 gift came from ${escapeHtml(participant.roundOneGiftName)}. Round 2 wins replace it.</p>`
+          : ""}
+        ${state.gamePhase === 2 && state.receivedGift
+          ? `<p class="success">You have received your Round 2 gift: ${escapeHtml(state.receivedGift.hint)}. Your bidding is disabled for the rest of this round.</p>`
+          : ""}
+      </div>
+      <div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div>
+    </section>
+    ${!gameStarted && participant.profileComplete && !showProfileForm ? `
+      <section class="profile-grid">
+        <div class="profile-detail"><span>Your gift hint</span><strong>${escapeHtml(participant.giftHint)}</strong></div>
+        <div class="profile-detail"><span>You drew</span><strong>${escapeHtml(participant.drawnName)}</strong></div>
+      </section>
+      ${state.canEditProfile ? `<button class="button secondary" id="edit-profile" type="button">Edit my details</button>` : ""}
+    ` : ""}
+    ${showProfileForm ? renderProfileForm(participant, state.availableParticipants) : ""}
+    ${!participant.profileComplete && !gameStarted ? `<p class="notice">Save your details to let the admin start the auction.</p>` : ""}
+    ${participant.profileComplete && participant.consecutiveNoBidRounds > 0 ? `
+      <p class="notice">No bid for ${participant.consecutiveNoBidRounds} round${participant.consecutiveNoBidRounds === 1 ? "" : "s"}. If you reach ${Math.ceil((participant.consecutiveNoBidRounds + 1) / 3) * 3} consecutive rounds, your penalty will be $${participant.nextPenalty}.</p>
+    ` : ""}
+    ${participant.profileComplete && participant.wonGiftId && state.gamePhase !== 2 ? `<p class="success">You have won a gift. Your bidding is complete.</p>` : ""}
+    ${participant.profileComplete || gameStarted ? renderPlayerAuction(state) : ""}
+    ${!gameStarted && participant.profileComplete && state.recentResult ? `
+      <section class="card" style="margin-top:20px">
+        <p class="eyebrow">Latest result</p>
+        ${state.recentResult.results.map((result) =>
+          `<p>${result.wonByMe ? "You won" : "A participant won"} a gift for $${result.amount}.</p>`,
+        ).join("") || `<p>No gift was awarded in the latest round.</p>`}
+      </section>
+    ` : ""}`;
+  wireSignOut();
+  wireProfileActions();
+  wireBidForms();
+  wirePlayerAuctionActions();
+}
+
+function wireProfileActions() {
+  document.querySelector("#edit-profile")?.addEventListener("click", () => {
+    profileFormOpen = true;
+    loadDashboard();
+  });
+  document.querySelector("#profile-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const button = formElement.querySelector("button[type=submit]");
+    button.disabled = true;
+    const form = new FormData(formElement);
+    try {
+      await api("/api/player/profile", {
+        method: "POST",
+        body: JSON.stringify({
+          giftHint: form.get("giftHint"),
+          drawnParticipantId: form.get("drawnParticipantId"),
+        }),
+      });
+      profileFormOpen = false;
+      document.activeElement?.blur();
+      latestNotice = { message: "Your gift details have been saved.", kind: "success" };
+      await loadDashboard();
+    } catch (error) {
+      button.disabled = false;
+      formElement.insertAdjacentHTML("beforeend", `<p class="error">${escapeHtml(error.message)}</p>`);
+    }
+  });
+}
+
+function wireBidForms() {
+  document.querySelectorAll(".bid-form").forEach((formElement) => {
+    formElement.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submittedForm = event.currentTarget;
+      const form = new FormData(submittedForm);
+      const auctionCard = submittedForm.closest(".player-auction");
+      const formsToLock = auctionCard?.dataset.auctionKind === "final"
+        ? [...auctionCard.querySelectorAll(".bid-form")]
+        : [submittedForm];
+      const controlsToLock = formsToLock.flatMap((formElement) => [
+        ...formElement.querySelectorAll('input[name="amount"], button[type="submit"]'),
+      ]);
+      for (const control of controlsToLock) control.disabled = true;
+      try {
+        await api("/api/player/bid", {
+          method: "POST",
+          body: JSON.stringify({
+            giftId: submittedForm.dataset.giftId,
+            amount: Number(form.get("amount")),
+          }),
+        });
+        document.activeElement?.blur();
+        latestNotice = { message: "Your bid is in.", kind: "success" };
+        await loadDashboard();
+      } catch (error) {
+        for (const control of controlsToLock) {
+          if (control.isConnected) control.disabled = false;
+        }
+        if (!submittedForm.isConnected) {
+          latestNotice = { message: error.message, kind: "error" };
+          await loadDashboard();
+          return;
+        }
+        submittedForm.insertAdjacentHTML("beforeend", `<p class="error">${escapeHtml(error.message)}</p>`);
+      }
+    });
+  });
+}
+
+async function closeAuctionFromButton(button, endpoint, cardSelector) {
+  button.disabled = true;
+  try {
+    const result = await api(endpoint, { method: "POST" });
+    const summary = result.auction.results.length
+      ? result.auction.results.map((entry) =>
+        `${entry.participantName} won ${entry.gift.ownerName}'s gift for $${entry.amount}${entry.bonusUsed ? ` (bid $${entry.winningBid}; $${entry.bonusUsed} advantage)` : ""}`,
+      ).join("; ")
+      : "No bids this auction, so no gift was awarded.";
+    const penaltySummary = result.auction.penalties.length
+      ? ` Penalties: ${result.auction.penalties.map((entry) => `${entry.participantName} −$${entry.amount}`).join(", ")}.`
+      : "";
+    latestNotice = { message: `${summary}${penaltySummary}`, kind: "success" };
+    await loadDashboard();
+  } catch (error) {
+    button.disabled = false;
+    document.querySelector(cardSelector)?.insertAdjacentHTML(
+      "beforeend",
+      `<p class="error">${escapeHtml(error.message)}</p>`,
+    );
+  }
+}
+
+function wirePlayerAuctionActions() {
+  document.querySelector("#participant-close-auction")?.addEventListener(
+    "click",
+    (event) => closeAuctionFromButton(
+      event.currentTarget,
+      "/api/player/auction/close",
+      ".player-auction",
+    ),
+  );
+}
+
+async function loadDashboard(quiet = false) {
+  if (!session) return renderLogin();
+  try {
+    if (session.role === "admin") {
+      const state = await api("/api/admin/state");
+      if (wheelSpinning) return;
+      renderAdmin(state);
+    } else {
+      const state = await api("/api/player/state");
+      renderPlayer(state);
+    }
+  } catch (error) {
+    if (quiet && session) {
+      latestNotice = { message: error.message, kind: "error" };
+      return;
+    }
+    if (!session) return;
+    app.insertAdjacentHTML("afterbegin", `<p class="error" role="alert">${escapeHtml(error.message)}</p>`);
+  }
+}
+
+if (session?.token) {
+  startPolling();
+  loadDashboard();
+} else {
+  renderLogin();
+}
