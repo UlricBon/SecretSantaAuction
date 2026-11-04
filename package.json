@@ -1,0 +1,13 @@
+{
+  "name": "secret-santa-auction",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A local-network Secret Santa gift auction",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

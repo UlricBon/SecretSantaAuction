@@ -330,34 +330,10 @@ function renderAdminAuction(auction, state) {
       : ""}
     ${gifts}
     ${auction.kind === "final" ? `<p class="notice">The highest bid wins the exact gift it was placed on. The other remaining participant gets the other gift; losing bids are not charged.</p>` : ""}
-    <button class="button danger full" id="close-auction" type="button" ${noBids && (auction.phase === 1 || auction.kind === "single") ? "disabled" : ""}>Close bidding</button>
+    <button class="button bidding full" id="close-auction" type="button" ${noBids && (auction.phase === 1 || auction.kind === "single") ? "disabled" : ""}>Close bidding</button>
     <button class="button secondary full" id="cancel-auction" type="button">
       ${auction.kind === "final" ? "Cancel final round" : "Reset spin"}
     </button>`;
-}
-
-function renderHistory(auctions) {
-  if (!auctions.length) return `<p class="empty-state">No auction rounds yet.</p>`;
-  const rows = auctions.map((auction) => {
-    const outcomes = auction.results.length
-      ? auction.results.map((result) =>
-        `${escapeHtml(result.winnerName)} won ${escapeHtml(result.gift.ownerName)}'s gift for $${result.amount}${result.bonusUsed ? ` (bid $${result.winningBid}; $${result.bonusUsed} advantage)` : ""}`,
-      ).join("<br>")
-      : "No gift was awarded";
-    const penalties = auction.penalties.length
-      ? auction.penalties.map((penalty) =>
-        `${escapeHtml(penalty.participantName)} −$${penalty.amount}`,
-      ).join("<br>")
-      : "—";
-    return `<tr><td>${auction.round}</td><td>${outcomes}</td><td>${penalties}</td></tr>`;
-  }).join("");
-  return `
-    <div class="table-wrap">
-      <table class="history-table">
-        <thead><tr><th>Round</th><th>Result</th><th>Penalties</th></tr></thead>
-        <tbody>${rows}</tbody>
-      </table>
-    </div>`;
 }
 
 function renderAdmin(state) {
@@ -383,12 +359,6 @@ function renderAdmin(state) {
       .map((participant) => renderParticipantRow(participant, state.canAddParticipants))
       .join("")
     : `<p class="empty-state">Add your friends to start setting up the game.</p>`;
-  const statsHtml = gameStarted ? "" : `
-    <div class="stats">
-      <div class="stat"><strong>${state.participants.length}</strong><span>participants</span></div>
-      <div class="stat"><strong>${state.round}</strong><span>rounds completed</span></div>
-      <div class="stat"><strong>${state.remainingGiftIds.length}</strong><span>gifts remaining</span></div>
-    </div>`;
   const addParticipantForm = showAddParticipantForm ? `
     <form id="add-participant" class="participant-form">
       <div class="field"><label for="new-name">Participant name</label><input id="new-name" name="name" maxlength="40" required></div>
@@ -408,16 +378,9 @@ function renderAdmin(state) {
       <div class="participant-list">${participantList}</div>
       ${participantControls}
     </section>`;
-  const historyCard = gameStarted ? "" : `
-    <section class="card">
-      <p class="eyebrow">The paper trail</p>
-      <h2>Recent rounds</h2>
-      ${renderHistory(state.recentAuctions)}
-    </section>`;
   app.innerHTML = `
     ${topbar("Admin")}
     ${notice}
-    ${statsHtml}
     <div class="dashboard-grid ${wheelReady ? "wheel-ready" : ""} ${activeAuction ? "auction-active" : ""} ${gameStarted ? "game-focused" : ""}">
       ${participantCard}
       <div class="right-column">
@@ -426,7 +389,6 @@ function renderAdmin(state) {
           <h2>${state.activeAuction ? "Current auction" : "Ready for a round?"}</h2>
           ${renderAdminAuction(state.activeAuction, state)}
         </section>
-        ${historyCard}
       </div>
     </div>`;
   wireSignOut();
@@ -784,7 +746,7 @@ function renderPlayer(state) {
         <div class="profile-detail"><span>Your gift hint</span><strong>${escapeHtml(participant.giftHint)}</strong></div>
         <div class="profile-detail"><span>You drew</span><strong>${escapeHtml(participant.drawnName)}</strong></div>
       </section>
-      ${state.canEditProfile ? `<button class="button secondary" id="edit-profile" type="button">Edit my details</button>` : ""}
+      ${state.canEditProfile ? `<button class="button edit" id="edit-profile" type="button">Edit my details</button>` : ""}
     ` : ""}
     ${showProfileForm ? renderProfileForm(participant, state.availableParticipants) : ""}
     ${!participant.profileComplete && !gameStarted ? `<p class="notice">Save your details to let the admin start the auction.</p>` : ""}
