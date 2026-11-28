@@ -1,6 +1,6 @@
-const app = document.querySelector("#app");
+﻿const app = document.querySelector("#app");
 const sessionKey = "secret-santa-session";
-const refreshIntervalMs = 2500;
+const refreshIntervalMs = 1000;
 let session = readSession();
 let loginMode = "participant";
 let latestNotice = null;
@@ -41,7 +41,7 @@ function renderWheel(candidates, gamePhase = 1) {
     const labelX = center + labelRadius * Math.cos(labelRadians);
     const labelY = center + labelRadius * Math.sin(labelRadians);
     const label = candidate.name.length > maxCharacters
-      ? `${candidate.name.slice(0, maxCharacters - 1)}…`
+      ? `${candidate.name.slice(0, maxCharacters - 1)}â€¦`
       : candidate.name;
     return `
       <path d="M ${center} ${center} L ${startX} ${startY} A ${radius} ${radius} 0 ${segmentAngle > 180 ? 1 : 0} 1 ${endX} ${endY} Z" fill="${colors[index % colors.length]}" stroke="#fffdf7" stroke-width="2"></path>
@@ -68,6 +68,130 @@ function escapeHtml(value) {
     '"': "&quot;",
     "'": "&#39;",
   })[character]);
+}
+
+function makeJoinQrSvg(value) {
+  const bytes = [...new TextEncoder().encode(value)];
+  if (bytes.length > 32) return "";
+  const data = [];
+  const appendBits = (number, length) => {
+    for (let bit = length - 1; bit >= 0; bit -= 1) data.push((number >>> bit) & 1);
+  };
+  appendBits(0b0100, 4);
+  appendBits(bytes.length, 8);
+  bytes.forEach((byte) => appendBits(byte, 8));
+  for (let index = 0; index < 4 && data.length < 34 * 8; index += 1) data.push(0);
+  while (data.length % 8) data.push(0);
+  const words = [];
+  for (let index = 0; index < data.length; index += 8) {
+    words.push(data.slice(index, index + 8).reduce((word, bit) => (word << 1) | bit, 0));
+  }
+  for (let pad = 0; words.length < 34; pad += 1) words.push(pad % 2 === 0 ? 0xec : 0x11);
+
+  const gfMultiply = (left, right) => {
+    let product = 0;
+    for (let bit = 7; bit >= 0; bit -= 1) {
+      product = (product << 1) ^ ((product >>> 7) * 0x11d);
+      if ((right >>> bit) & 1) product ^= left;
+    }
+    return product;
+  };
+  let generator = [1];
+  let root = 1;
+  for (let index = 0; index < 10; index += 1) {
+    const next = Array(generator.length + 1).fill(0);
+    generator.forEach((coefficient, position) => {
+      next[position] ^= coefficient;
+      next[position + 1] ^= gfMultiply(coefficient, root);
+    });
+    generator = next;
+    root = gfMultiply(root, 2);
+  }
+  const remainder = [...words, ...Array(10).fill(0)];
+  for (let index = 0; index < words.length; index += 1) {
+    const factor = remainder[index];
+    generator.forEach((coefficient, offset) => { remainder[index + offset] ^= gfMultiply(coefficient, factor); });
+  }
+  const allBits = [...words, ...remainder.slice(words.length)].flatMap((word) =>
+    Array.from({ length: 8 }, (_, index) => (word >>> (7 - index)) & 1));
+
+  const size = 25;
+  const matrix = Array.from({ length: size }, () => Array(size).fill(null));
+  const set = (row, column, dark) => {
+    if (row >= 0 && row < size && column >= 0 && column < size) matrix[row][column] = dark;
+  };
+  const finder = (top, left) => {
+    for (let dy = -1; dy <= 7; dy += 1) {
+      for (let dx = -1; dx <= 7; dx += 1) {
+        const inside = dx >= 0 && dx <= 6 && dy >= 0 && dy <= 6;
+        const dark = inside && (dx === 0 || dx === 6 || dy === 0 || dy === 6 || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4));
+        set(top + dy, left + dx, dark);
+      }
+    }
+  };
+  finder(0, 0);
+  finder(0, size - 7);
+  finder(size - 7, 0);
+  for (let index = 8; index < size - 8; index += 1) {
+    set(6, index, index % 2 === 0);
+    set(index, 6, index % 2 === 0);
+  }
+  for (let dy = -2; dy <= 2; dy += 1) {
+    for (let dx = -2; dx <= 2; dx += 1) {
+      set(18 + dy, 18 + dx, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+    }
+  }
+  for (let index = 0; index <= 5; index += 1) set(index, 8, false);
+  set(7, 8, false);
+  set(8, 8, false);
+  set(8, 7, false);
+  for (let index = 9; index < 15; index += 1) set(8, 14 - index, false);
+  for (let index = 0; index < 8; index += 1) set(8, size - 1 - index, false);
+  for (let index = 8; index < 15; index += 1) set(size - 15 + index, 8, false);
+  set(size - 8, 8, true);
+
+  let bitIndex = 0;
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right -= 1;
+    for (let vertical = 0; vertical < size; vertical += 1) {
+      const row = upward ? size - 1 - vertical : vertical;
+      for (let offset = 0; offset < 2; offset += 1) {
+        const column = right - offset;
+        if (matrix[row][column] !== null) continue;
+        const bit = bitIndex < allBits.length ? allBits[bitIndex] : 0;
+        set(row, column, Boolean(bit ^ ((row + column) % 2 === 0)));
+        bitIndex += 1;
+      }
+    }
+    upward = !upward;
+  }
+
+  const formatData = 1 << 3;
+  let formatRemainder = formatData << 10;
+  for (let bit = 14; bit >= 10; bit -= 1) {
+    if ((formatRemainder >>> bit) & 1) formatRemainder ^= 0x537 << (bit - 10);
+  }
+  const format = ((formatData << 10) | formatRemainder) ^ 0x5412;
+  const formatBit = (index) => ((format >>> index) & 1) !== 0;
+  for (let index = 0; index <= 5; index += 1) set(index, 8, formatBit(index));
+  set(7, 8, formatBit(6));
+  set(8, 8, formatBit(7));
+  set(8, 7, formatBit(8));
+  for (let index = 9; index < 15; index += 1) set(8, 14 - index, formatBit(index));
+  for (let index = 0; index < 8; index += 1) set(8, size - 1 - index, formatBit(index));
+  for (let index = 8; index < 15; index += 1) set(size - 15 + index, 8, formatBit(index));
+  set(size - 8, 8, true);
+
+  const pathData = matrix.flatMap((row, y) => row.flatMap((dark, x) =>
+    dark ? [`M${x + 4} ${y + 4}h1v1h-1z`] : [])).join("");
+  return `<svg class="join-qr" viewBox="0 0 33 33" role="img" aria-label="QR code to join the auction"><rect width="33" height="33" fill="white"/><path d="${pathData}" fill="#17251f"/></svg>`;
+}
+
+function renderJoinQr(addresses = []) {
+  return `<section class="card join-card"><p class="eyebrow">Invite participants</p><h2>Scan to join</h2><p class="muted">Connect your phone to the same Wi-Fi, then scan this code.</p>${addresses.length
+    ? addresses.map((address) => `<a class="join-link" href="${escapeHtml(address)}">${makeJoinQrSvg(address)}<span>${escapeHtml(address)}</span></a>`).join("")
+    : `<p class="notice">The server hasnâ€™t reported a local address yet. Restart the app, then refresh this page.</p>`}<p class="subtle">Connect the phone to the same Wi-Fi. ${addresses.length ? "If scanning doesnâ€™t work, type the address above into its browser." : "The server will show the address here after it restarts."}</p></section>`;
 }
 
 async function api(path, options = {}) {
@@ -198,7 +322,7 @@ function topbar(roleLabel) {
   return `
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">✦</div>
+        <div class="brand-mark" aria-hidden="true">âœ¦</div>
         <h1>Secret Santa Auction</h1>
       </div>
       <div class="topbar-actions">
@@ -222,6 +346,7 @@ function renderParticipantRow(participant, canDelete) {
         <span class="readiness ${ready ? "ready" : "pending"}" data-ready-state>
           ${ready ? "Ready" : "Needs details"}
         </span>
+        ${participant.isJeopardyHost ? `<span class="readiness ready">Jeopardy host</span>` : ""}
       </div>
       <details class="participant-details" data-details-id="${escapeHtml(participant.id)}" ${expandedParticipantDetails.has(participant.id) ? "open" : ""}>
         <summary>View details</summary>
@@ -234,6 +359,7 @@ function renderParticipantRow(participant, canDelete) {
       </details>
       ${canDelete ? `
         <div class="participant-actions">
+          <button class="button secondary small set-jeopardy-host" type="button" data-id="${escapeHtml(participant.id)}" data-is-host="${participant.isJeopardyHost ? "true" : "false"}">${participant.isJeopardyHost ? "Remove host" : "Make host"}</button>
           <button class="button danger small delete-participant" type="button" data-id="${escapeHtml(participant.id)}" data-name="${escapeHtml(participant.name)}">Delete</button>
         </div>
       ` : ""}
@@ -271,11 +397,11 @@ function renderAdminAuction(auction, state) {
     return `
       <p class="auction-status">${state.gamePhase === 2
         ? isFinalPair
-          ? "Round 2 · The last two opened gifts will be offered together. New winners replace their Round 1 gifts."
-          : "Round 2 · Spin to choose an opened gift; its Round 1 recipient is the auctioneer. A win replaces your Round 1 gift."
+          ? "Round 2 Â· The last two opened gifts will be offered together. New winners replace their Round 1 gifts."
+          : "Round 2 Â· Spin to choose an opened gift; its Round 1 recipient is the auctioneer. A win replaces your Round 1 gift."
         : isFinalPair
           ? "The last two gifts will be offered together."
-          : "Round 1 · Spin to choose which gift goes up first."}</p>
+          : "Round 1 Â· Spin to choose which gift goes up first."}</p>
       ${state.incompleteProfileCount > 0
         ? `<p class="notice" data-profile-readiness>${state.incompleteProfileCount} participant${state.incompleteProfileCount === 1 ? " still needs" : "s still need"} to enter gift details before the auction can start.</p>`
         : ""}
@@ -295,7 +421,7 @@ function renderAdminAuction(auction, state) {
         <p class="gift-owner">${auction.kind === "final"
           ? "Final gift"
           : auction.phase === 2
-            ? `Opened gift · Round 1 recipient: ${escapeHtml(auction.auctioneerName || "")}`
+            ? `Opened gift Â· Round 1 recipient: ${escapeHtml(auction.auctioneerName || "")}`
             : "Gift on the block"}</p>
         <h3>${escapeHtml(gift.ownerName)}'s gift</h3>
         <p class="gift-hint">${escapeHtml(gift.hint)}</p>
@@ -318,10 +444,10 @@ function renderAdminAuction(auction, state) {
     : null;
   return `
     <p class="auction-status">${auction.kind === "final"
-      ? `${auction.phase === 2 ? "Round 2 · " : ""}Final two gifts · both close together`
+      ? `${auction.phase === 2 ? "Round 2 Â· " : ""}Final two gifts Â· both close together`
       : auction.phase === 2
-        ? `Round 2 auctioneer: ${escapeHtml(auction.auctioneerName || "")} · they received this opened gift in Round 1.`
-        : `Auctioneer: ${escapeHtml(auction.auctioneerName || auction.gifts[0].ownerName)} · their gift is on the block.`}</p>
+        ? `Round 2 auctioneer: ${escapeHtml(auction.auctioneerName || "")} Â· they received this opened gift in Round 1.`
+        : `Auctioneer: ${escapeHtml(auction.auctioneerName || auction.gifts[0].ownerName)} Â· their gift is on the block.`}</p>
     ${auction.bonusParticipantName
       ? `<p class="bid-bonus">+$${auction.bonusAmount} bidding advantage for ${escapeHtml(auction.bonusParticipantName)} on this gift. The amount above $${auction.bonusAmount} is deducted if they win.</p>`
       : ""}
@@ -343,6 +469,16 @@ function renderAdmin(state) {
     return;
   }
   const notice = noticeHtml();
+  if (state.jeopardyIntermission) {
+    app.innerHTML = `
+      ${topbar("Admin")}
+      ${notice}
+      ${renderJeopardyIntermission(true, state.jeopardy)}`;
+    wireSignOut();
+    wireJeopardyAdminActions(state.jeopardy);
+    wireAdminActions();
+    return;
+  }
   if (addParticipantFormOpen === null) {
     addParticipantFormOpen = state.participants.length === 0;
   }
@@ -375,6 +511,7 @@ function renderAdmin(state) {
         <div><p class="eyebrow">The guest list</p><h2>Participants</h2></div>
         <span class="subtle">${state.canAddParticipants ? "Setup" : "Game in progress"}</span>
       </div>
+      <p class="subtle host-help">Choose one Jeopardy host. They still take part in the gift auction but do not answer clues.</p>
       <div class="participant-list">${participantList}</div>
       ${participantControls}
     </section>`;
@@ -385,14 +522,111 @@ function renderAdmin(state) {
       ${participantCard}
       <div class="right-column">
         <section class="card auction-card">
-          <p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "Round 1 · game controls"}</p>
+          <p class="eyebrow">${state.gamePhase === 2 ? "Round 2 Â· opened gifts" : "Round 1 Â· game controls"}</p>
           <h2>${state.activeAuction ? "Current auction" : "Ready for a round?"}</h2>
           ${renderAdminAuction(state.activeAuction, state)}
         </section>
+        ${state.canAddParticipants ? renderJoinQr(state.joinAddresses) : ""}
       </div>
     </div>`;
   wireSignOut();
   wireAdminActions();
+}
+
+function renderJeopardyIntermission(isAdmin, jeopardy) {
+  const question = jeopardy?.activeQuestion;
+  const answerReveal = jeopardy?.answerReveal;
+  const bonusJudgementButtons = isAdmin && (jeopardy?.bonusAnswerOpen || jeopardy?.status === "bonus_clue")
+    ? `<div class="jeopardy-judge bonus-judge"><p>Judge ${escapeHtml(jeopardy.responderName)}â€™s bonus answer:</p><button class="button" id="jeopardy-bonus-correct" type="button">Correct</button><button class="button danger" id="jeopardy-bonus-incorrect" type="button">Incorrect</button></div>`
+    : "";
+  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}</section>` : "";
+  const scoreTable = `<div class="jeopardy-scores"><h3>Scores</h3>${jeopardy?.scores.map((entry) => `<div class="jeopardy-score-row"><span>${escapeHtml(entry.name)}</span><strong>${entry.score}</strong></div>`).join("") || ""}</div>`;
+  const board = `<div class="jeopardy-board" aria-label="Jeopardy question board">
+    ${jeopardy?.categories.map((category) => `<div class="jeopardy-category">${escapeHtml(category.name)}</div>`).join("") || ""}
+    ${[20, 40, 60, 80, 100].flatMap((value) => jeopardy?.categories.map((category) => {
+      const tile = category.questions.find((entry) => entry.value === value);
+      if (!tile) return "<div></div>";
+      if (isAdmin) return `<button class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}" type="button" data-jeopardy-question="${escapeHtml(tile.id)}" ${tile.used || question ? "disabled" : ""}>${tile.used ? "✓" : `$${value}`}</button>`;
+      return `<div class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}">${tile.used ? "✓" : `$${value}`}</div>`;
+    }) || []).join("")}
+  </div>`;
+  const answerStatus = !question ? `<p class="muted">${isAdmin ? "Pick a question tile to show the clue to everyone." : "Wait for the admin to pick a clue."}</p>` : `
+    <section class="jeopardy-clue" aria-live="polite">
+      <p class="eyebrow">${escapeHtml(question.categoryName)} Â· $${question.value}${question.hasBonus ? " Â· Double-points bonus available" : ""}</p>
+      <h3>${escapeHtml(question.clue)}</h3>
+      ${jeopardy.buzzedParticipantName
+        ? `<p class="jeopardy-buzzer"><strong>${escapeHtml(jeopardy.buzzedParticipantName)}</strong> buzzed in first!</p>`
+        : question.hasBonus && jeopardy.status === "bonus_ready"
+          ? `<p class="notice">${escapeHtml(jeopardy.responderName)} got it right. Reveal their follow-up for a chance to double the points.</p>`
+          : jeopardy.status === "bonus_clue"
+            ? `<p class="notice">${escapeHtml(jeopardy.responderName)} answers this bonus directly. Buzzers are off. Revealing it returns the main clue points; the bonus is worth +${question.value * 2} if correct or −${question.value * 2} if incorrect.</p>`
+            : `<p class="muted">${jeopardy.isHost ? "You are hosting this clue; the other participants can buzz in." : jeopardy.triedParticipantIds.length ? "That answer was incorrect. The remaining players can buzz in." : "Buzz in when you know the answer."}</p>`}
+      ${isAdmin && jeopardy.status === "bonus_ready" ? `<button class="button full" id="jeopardy-reveal-bonus" type="button">Reveal bonus question</button>` : ""}
+      ${isAdmin && jeopardy.status === "bonus_ready" ? `<button class="button secondary full" id="jeopardy-skip-bonus" type="button">Skip bonus and keep ${question.value} points</button>` : ""}
+      ${bonusJudgementButtons}
+      ${isAdmin && jeopardy.buzzedParticipantName ? `<div class="jeopardy-judge"><button class="button" type="button" data-jeopardy-judge="true">Correct</button><button class="button danger" type="button" data-jeopardy-judge="false">Incorrect</button></div>` : ""}
+      ${isAdmin && !jeopardy.buzzedParticipantName && jeopardy.status !== "bonus_ready" && jeopardy.status !== "bonus_clue" ? `<button class="button secondary full" id="jeopardy-skip" type="button">Skip this clue</button>` : ""}
+      ${!isAdmin && jeopardy.canBuzz ? `<button class="button jeopardy-buzz" id="jeopardy-buzz" type="button">BUZZ IN</button>` : ""}
+    </section>`;
+  return `
+    <section class="card jeopardy-card">
+      <p class="eyebrow">Round 1 complete Â· Intermission</p>
+      <h2>Jeopardy</h2>
+      <p class="muted">${isAdmin ? `Pick a clue. The first participant to buzz will appear here.${jeopardy.hostName ? ` ${escapeHtml(jeopardy.hostName)} is hosting and receives unanswered points.` : ""}` : jeopardy.isHost ? "You are the Jeopardy host. You do not buzz in; unanswered points go to you." : "The first person to buzz in gets to answer."}</p>
+      ${resultReveal}
+      ${answerStatus}
+      ${board}
+      ${scoreTable}
+      ${isAdmin ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p><button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button><button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>` : `<p class="notice">Scores are just for Jeopardy and donâ€™t change auction balances.</p>`}
+    </section>`;
+}
+
+function wireJeopardyAdminActions(jeopardy) {
+  const performAction = async (button, endpoint, body = {}, successMessage = "") => {
+    button.disabled = true;
+    try {
+      const result = await api(endpoint, { method: "POST", body: JSON.stringify(body) });
+      if (successMessage) latestNotice = { message: successMessage, kind: "success" };
+      else if (result.result?.correct === false) latestNotice = { message: "Marked incorrect. The next participant can buzz in.", kind: "notice" };
+      else if (result.result?.bonusAvailable) latestNotice = { message: `Correct! +${result.result.points} points. The follow-up can double the score.`, kind: "success" };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  };
+  document.querySelectorAll("[data-jeopardy-question]").forEach((button) => button.addEventListener("click", () =>
+    performAction(button, "/api/admin/jeopardy/select", { questionId: button.dataset.jeopardyQuestion })));
+  document.querySelectorAll("[data-jeopardy-judge]").forEach((button) => button.addEventListener("click", () =>
+    performAction(button, "/api/admin/jeopardy/judge", { correct: button.dataset.jeopardyJudge === "true" })));
+  document.querySelector("#jeopardy-bonus-correct")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/jeopardy/judge", { correct: true }));
+  document.querySelector("#jeopardy-bonus-incorrect")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/jeopardy/judge", { correct: false }));
+  document.querySelector("#jeopardy-reveal-bonus")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/jeopardy/bonus"));
+  document.querySelector("#jeopardy-skip-bonus")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/jeopardy/skip-bonus"));
+  document.querySelector("#jeopardy-skip")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/jeopardy/skip"));
+  document.querySelector("#continue-round-two")?.addEventListener("click", (event) =>
+    performAction(event.currentTarget, "/api/admin/game/jeopardy/continue", {}, "Jeopardy complete. Round 2 is ready."));
+  document.querySelector("#jeopardy-reset-game")?.addEventListener("click", async (event) => {
+    if (!window.confirm("Reset the game? This clears auction progress, bids, results, Jeopardy scores, and balances. Participant names and gift details will be kept.")) return;
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { reset } = await api("/api/admin/game/reset", { method: "POST" });
+      latestNotice = {
+        message: `Game reset. ${reset.discardedAuctions} auction round${reset.discardedAuctions === 1 ? "" : "s"} and ${reset.discardedBids} bid${reset.discardedBids === 1 ? "" : "s"} cleared. Participant names and gift details were kept.`,
+        kind: "success",
+      };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
 }
 
 function wireAdminActions() {
@@ -484,15 +718,15 @@ function wireAdminActions() {
         wheel.classList.remove("spinning");
         void wheel.offsetWidth;
         wheel.classList.add("spinning");
-        if (resultLabel) resultLabel.textContent = "The wheel is spinning…";
+        if (resultLabel) resultLabel.textContent = "The wheel is spinningâ€¦";
         await new Promise((resolve) => {
           wheel.addEventListener("animationend", resolve, { once: true });
           setTimeout(resolve, 5600);
         });
         if (resultLabel) {
           resultLabel.textContent = auction.phase === 2
-            ? `Round 2 auctioneer: ${auction.auctioneerName} — ${selectedGift.ownerName}'s opened gift is up!`
-            : `Auctioneer: ${auction.auctioneerName || selectedGift.ownerName} — their gift is up first!`;
+            ? `Round 2 auctioneer: ${auction.auctioneerName} â€” ${selectedGift.ownerName}'s opened gift is up!`
+            : `Auctioneer: ${auction.auctioneerName || selectedGift.ownerName} â€” their gift is up first!`;
         }
         await new Promise((resolve) => setTimeout(resolve, 1400));
       }
@@ -556,6 +790,29 @@ function wireAdminActions() {
       }
     });
   });
+
+  document.querySelectorAll(".set-jeopardy-host").forEach((button) => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const isHost = button.dataset.isHost !== "true";
+        const { participant } = await api(`/api/admin/participants/${encodeURIComponent(button.dataset.id)}/jeopardy-host`, {
+          method: "POST",
+          body: JSON.stringify({ isHost }),
+        });
+        latestNotice = {
+          message: isHost
+            ? `${participant.name} is now the Jeopardy host. Any previous host was cleared.`
+            : `${participant.name} is no longer the Jeopardy host.`,
+          kind: "success",
+        };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+  });
 }
 
 function updateAdminReadiness(state) {
@@ -609,7 +866,7 @@ function renderPlayerAuction(state) {
     if (state.gameComplete) {
       return `<div class="card"><p class="eyebrow">Game complete</p><h2>Round 2 is finished</h2><p class="muted">Everyone has received their final gift.</p></div>`;
     }
-    return `<div class="card"><p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "On the block"}</p><h2>Waiting for the admin</h2><p class="muted">The next gift will appear here when the admin starts an auction.</p></div>`;
+    return `<div class="card"><p class="eyebrow">${state.gamePhase === 2 ? "Round 2 Â· opened gifts" : "On the block"}</p><h2>Waiting for the admin</h2><p class="muted">The next gift will appear here when the admin starts an auction.</p></div>`;
   }
   const finalBidLocked = auction.kind === "final" &&
     auction.highBids.some((highBid) => highBid.isCurrentBidder);
@@ -638,7 +895,7 @@ function renderPlayerAuction(state) {
         <p class="gift-owner">${auction.kind === "final"
           ? "Final gift"
           : auction.phase === 2
-            ? `Opened gift${gift.ownerName ? ` · from ${escapeHtml(gift.ownerName)}` : ""}`
+            ? `Opened gift${gift.ownerName ? ` Â· from ${escapeHtml(gift.ownerName)}` : ""}`
             : "Gift on the block"}</p>
         <h3>${escapeHtml(gift.hint)}</h3>
         ${bidBonus > 0 ? `<p class="bid-bonus" role="status">Your drawn-person advantage: +$${bidBonus} on this gift only. If you win, only the amount above $${bidBonus} is deducted; unused bonus does not carry over.</p>` : ""}
@@ -672,7 +929,7 @@ function renderPlayerAuction(state) {
     : "";
   return `
     <section class="card auction-card player-auction" data-auction-kind="${auction.kind}">
-      <p class="eyebrow">Round ${state.gamePhase} · Auction ${state.phaseAuctionNumber}</p>
+      <p class="eyebrow">Round ${state.gamePhase} Â· Auction ${state.phaseAuctionNumber}</p>
       <h2>${auction.phase === 2 ? "Opened gift auction" : auction.kind === "final" ? "The final two gifts" : "Your next chance"}</h2>
       <p class="auction-status">The opening bid is $50. After that, raise the current bid by any whole-dollar amount.</p>
       ${auction.phase === 2 ? `<p class="notice">Round 2 winners replace their Round 1 gift. Your remaining balance carries over.</p>` : ""}
@@ -724,6 +981,30 @@ function renderPlayer(state) {
   const notice = noticeHtml();
   const gameStarted = !state.canEditProfile;
   const showProfileForm = !gameStarted && (!participant.profileComplete || profileFormOpen);
+  if (state.jeopardyIntermission) {
+    app.innerHTML = `
+      ${topbar("Participant")}
+      ${notice}
+      <section class="player-hero">
+        <div><p class="eyebrow">Welcome to the auction</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Your private game details are shown below.</p></div>
+        <div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div>
+      </section>
+      ${renderJeopardyIntermission(false, state.jeopardy)}`;
+    wireSignOut();
+    document.querySelector("#jeopardy-buzz")?.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api("/api/player/jeopardy/buzz", { method: "POST" });
+        latestNotice = { message: "You buzzed in! Give your answer to the admin.", kind: "success" };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+    return;
+  }
   app.innerHTML = `
     ${topbar("Participant")}
     ${notice}
@@ -849,7 +1130,7 @@ async function closeAuctionFromButton(button, endpoint, cardSelector) {
       ).join("; ")
       : "No bids this auction, so no gift was awarded.";
     const penaltySummary = result.auction.penalties.length
-      ? ` Penalties: ${result.auction.penalties.map((entry) => `${entry.participantName} −$${entry.amount}`).join(", ")}.`
+      ? ` Penalties: ${result.auction.penalties.map((entry) => `${entry.participantName} âˆ’$${entry.amount}`).join(", ")}.`
       : "";
     latestNotice = { message: `${summary}${penaltySummary}`, kind: "success" };
     await loadDashboard();
@@ -900,3 +1181,6 @@ if (session?.token) {
 } else {
   renderLogin();
 }
+
+
+

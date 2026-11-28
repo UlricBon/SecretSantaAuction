@@ -15,7 +15,9 @@ const {
   placeBid,
   removeParticipant,
   resetGame,
+  setJeopardyHost,
   startAuction,
+  startRoundTwo,
   updateParticipantProfile,
 } = require("./game");
 
@@ -155,6 +157,18 @@ test("participants cannot be removed after the first auction starts", () => {
   startAuction(game);
 
   assert.throws(() => removeParticipant(game, ari.id), /only be removed before/);
+});
+
+test("only one participant can be selected as Jeopardy host before the game starts", () => {
+  const game = makeGame(["Ari", "Bea", "Cal"]);
+  const [ari, bea] = game.participants;
+  setJeopardyHost(game, ari.id, true);
+  assert.equal(ari.isJeopardyHost, true);
+  setJeopardyHost(game, bea.id, true);
+  assert.equal(ari.isJeopardyHost, false);
+  assert.equal(bea.isJeopardyHost, true);
+  startAuction(game);
+  assert.throws(() => setJeopardyHost(game, ari.id, true), /host can only be changed/);
 });
 
 test("spin candidates include unpresented gift owners and exclude the final-pair round", () => {
@@ -358,7 +372,7 @@ test("closing a regular auction charges its winner and preserves a valid final a
   assert.equal(getRemainingGiftIds(game).length, 2);
 });
 
-test("finishing Round 1 starts Round 2 with carried balances and Round 1 gift holders", () => {
+test("finishing Round 1 pauses for Jeopardy before Round 2", () => {
   const game = makeGame(["Ari", "Bea", "Cal"]);
   const firstAuction = startAuction(game);
   const firstBidder = game.participants.find(
@@ -389,18 +403,19 @@ test("finishing Round 1 starts Round 2 with carried balances and Round 1 gift ho
     (participant) => participant.balance,
   );
 
-  assert.equal(game.phase, 2);
-  assert.deepEqual(
-    game.participants.map((participant) => participant.wonGiftId),
-    [null, null, null],
-  );
+  assert.equal(game.phase, 1);
+  assert.equal(game.jeopardyIntermission, true);
   assert.deepEqual(
     game.participants.map((participant) => participant.balance),
     balancesAfterFinalAuction,
   );
-  assert.ok(
-    game.participants.every((participant) => participant.roundOneGiftId),
-  );
+  assert.ok(game.participants.every((participant) => participant.wonGiftId));
+  assert.ok(game.participants.every((participant) => participant.roundOneGiftId === null));
+  assert.throws(() => startAuction(game), /Finish the Jeopardy intermission/);
+  startRoundTwo(game);
+  assert.equal(game.phase, 2);
+  assert.ok(game.participants.every((participant) => participant.roundOneGiftId));
+  assert.ok(game.participants.every((participant) => participant.wonGiftId === null));
 
   const roundTwoAuction = startAuction(game);
   assert.equal(roundTwoAuction.phase, 2);
@@ -546,6 +561,13 @@ test("final pair assigns the last Round 1 gifts and advances to Round 2", () => 
   placeBid(game, cal.id, calGift, 51);
   closeAuction(game);
 
+  assert.equal(game.phase, 1);
+  assert.equal(game.jeopardyIntermission, true);
+  assert.equal(cal.roundOneGiftId, null);
+  assert.equal(dev.roundOneGiftId, null);
+  assert.equal(cal.wonGiftId, calGift);
+  assert.equal(dev.wonGiftId, devGift);
+  startRoundTwo(game);
   assert.equal(game.phase, 2);
   assert.equal(cal.roundOneGiftId, calGift);
   assert.equal(dev.roundOneGiftId, devGift);
@@ -573,6 +595,10 @@ test("the top final-pair bidder gets their chosen gift and the other participant
   placeBid(game, cal.id, secondGiftId, 90);
 
   closeAuction(game);
+
+  assert.equal(game.phase, 1);
+  assert.equal(game.jeopardyIntermission, true);
+  startRoundTwo(game);
 
   assert.equal(cal.roundOneGiftId, firstGiftId);
   assert.equal(dev.roundOneGiftId, secondGiftId);

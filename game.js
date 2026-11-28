@@ -1,4 +1,5 @@
 const { randomInt, randomUUID } = require("node:crypto");
+const { createJeopardyState } = require("./jeopardy");
 
 const STARTING_BALANCE = 1000;
 const MINIMUM_BID = 50;
@@ -20,6 +21,8 @@ function createGame(adminCredential) {
     auctions: [],
     round: 0,
     phase: 1,
+    jeopardyIntermission: false,
+    jeopardy: createJeopardyState([]),
   };
 }
 
@@ -180,6 +183,7 @@ function addParticipant(game, details) {
     giftHint: "",
     drawnName: "",
     drawnParticipantId: null,
+    isJeopardyHost: false,
     balance: STARTING_BALANCE,
     wonGiftId: null,
     roundOneGiftId: null,
@@ -238,6 +242,17 @@ function removeParticipant(game, participantId) {
   return game.participants.splice(participantIndex, 1)[0];
 }
 
+function setJeopardyHost(game, participantId, isHost) {
+  if (game.auctions.length > 0) {
+    throw new GameError("The Jeopardy host can only be changed before the first auction.");
+  }
+  const participant = game.participants.find((entry) => entry.id === participantId);
+  if (!participant) throw new GameError("Participant not found.", 404);
+  if (typeof isHost !== "boolean") throw new GameError("Choose whether this participant is the Jeopardy host.");
+  for (const entry of game.participants) entry.isJeopardyHost = isHost && entry.id === participantId;
+  return participant;
+}
+
 function getNextGiftCandidates(game) {
   const remainingGiftIds = getRemainingGiftIds(game);
   if (getNextAuctionKind(game) === "final") return [];
@@ -254,6 +269,9 @@ function getNextGiftCandidates(game) {
 }
 
 function startAuction(game) {
+  if (game.jeopardyIntermission) {
+    throw new GameError("Finish the Jeopardy intermission before starting Round 2.");
+  }
   if (game.auctions.some((auction) => auction.status === "open")) {
     throw new GameError("Close the current auction before starting another.");
   }
@@ -644,7 +662,12 @@ function closeAuction(game, closingParticipantId = null) {
     getRemainingGiftIds(game).length === 0 &&
     getUnassignedParticipants(game).length === 0
   ) {
-    startRoundTwo(game);
+    game.jeopardyIntermission = true;
+    const host = game.participants.find((participant) => participant.isJeopardyHost);
+    game.jeopardy = createJeopardyState(
+      game.participants.map((participant) => participant.id),
+      host?.id || null,
+    );
   }
   return auction;
 }
@@ -682,11 +705,19 @@ function startRoundTwo(game) {
   ) {
     throw new GameError("Round 1 must assign every participant a gift first.");
   }
+  if (!game.jeopardyIntermission) {
+    throw new GameError("The Jeopardy intermission is not ready to finish.");
+  }
   for (const participant of game.participants) {
     participant.roundOneGiftId = participant.wonGiftId;
     participant.wonGiftId = null;
   }
   game.phase = 2;
+  game.jeopardyIntermission = false;
+  game.jeopardy = createJeopardyState(
+    game.participants.map((participant) => participant.id),
+    game.participants.find((participant) => participant.isJeopardyHost)?.id || null,
+  );
 }
 
 function isGameComplete(game) {
@@ -722,6 +753,11 @@ function resetGame(game) {
   game.auctions = [];
   game.round = 0;
   game.phase = 1;
+  game.jeopardyIntermission = false;
+  game.jeopardy = createJeopardyState(
+    game.participants.map((participant) => participant.id),
+    game.participants.find((participant) => participant.isJeopardyHost)?.id || null,
+  );
   return result;
 }
 
@@ -748,6 +784,7 @@ module.exports = {
   canWinGift,
   placeBid,
   removeParticipant,
+  setJeopardyHost,
   resetGame,
   startAuction,
   startRoundTwo,

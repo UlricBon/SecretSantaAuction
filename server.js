@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const os = require("node:os");
 const {
   randomBytes,
   scryptSync,
@@ -27,10 +28,12 @@ const {
   placeBid,
   removeParticipant,
   resetGame,
+  setJeopardyHost,
   startAuction,
   startRoundTwo,
   updateParticipantProfile,
 } = require("./game");
+const { JEOPARDY_CATEGORIES, JEOPARDY_QUESTIONS, createJeopardyState } = require("./jeopardy");
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const DATA_DIRECTORY = process.env.DATA_DIR || path.join(__dirname, "data");
@@ -117,14 +120,41 @@ function loadGame() {
 
     if (parsed.phase === undefined) {
       parsed.phase = 1;
+      parsed.jeopardyIntermission = false;
       if (
         parsed.auctions.length > 0 &&
         parsed.auctions.every((auction) => auction.status === "closed") &&
         parsed.participants.length > 1 &&
         parsed.participants.every((participant) => participant.wonGiftId !== null)
       ) {
+        parsed.jeopardyIntermission = true;
         startRoundTwo(parsed);
       }
+      saveGame(parsed);
+    }
+    if (parsed.jeopardyIntermission === undefined) {
+      parsed.jeopardyIntermission = parsed.phase === 1 &&
+        parsed.participants.length > 1 &&
+        parsed.participants.every((participant) => participant.wonGiftId !== null);
+      if (parsed.jeopardyIntermission) saveGame(parsed);
+    }
+    if (!parsed.jeopardy) {
+      parsed.jeopardy = createJeopardyState(
+        parsed.participants.map((participant) => participant.id),
+        parsed.participants.find((participant) => participant.isJeopardyHost)?.id || null,
+      );
+      saveGame(parsed);
+    }
+    let hostFlagMigrated = false;
+    for (const participant of parsed.participants) {
+      if (participant.isJeopardyHost === undefined) {
+        participant.isJeopardyHost = false;
+        hostFlagMigrated = true;
+      }
+    }
+    if (hostFlagMigrated) saveGame(parsed);
+    if (parsed.jeopardy.hostParticipantId === undefined) {
+      parsed.jeopardy.hostParticipantId = parsed.participants.find((participant) => participant.isJeopardyHost)?.id || null;
       saveGame(parsed);
     }
 
@@ -259,6 +289,7 @@ function participantSummary(participant) {
     wonGiftId: participant.wonGiftId,
     consecutiveNoBidRounds: participant.consecutiveNoBidRounds,
     nextPenalty: participant.nextPenalty,
+    isJeopardyHost: participant.isJeopardyHost === true,
   };
 }
 
@@ -290,6 +321,101 @@ function giftSummary(giftId, includeOwnerName = true) {
   };
   if (includeOwnerName) gift.ownerName = owner.name;
   return gift;
+}
+
+function jeopardySnapshot(forAdmin, participantId = null) {
+  const state = game.jeopardy || createJeopardyState(game.participants.map((participant) => participant.id));
+  const activeQuestion = JEOPARDY_QUESTIONS.find((question) => question.id === state.activeQuestionId) || null;
+  const participantName = (id) => game.participants.find((participant) => participant.id === id)?.name || "Participant";
+  const canBuzz = Boolean(
+    activeQuestion && !state.buzzedParticipantId &&
+    state.status === "clue" && participantId !== state.hostParticipantId &&
+    !state.triedParticipantIds.includes(participantId),
+  );
+  return {
+    categories: JEOPARDY_CATEGORIES.map((category) => ({
+      id: category.id,
+      name: category.name,
+      questions: category.questions.map(({ id, value }) => ({
+        id,
+        value,
+        used: state.usedQuestionIds.includes(id),
+        active: state.activeQuestionId === id,
+      })),
+    })),
+    scores: game.participants
+      .map((participant) => ({ id: participant.id, name: participant.name, score: state.scores[participant.id] || 0 }))
+      .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name)),
+    status: state.status,
+    bonusAnswerOpen: state.status === "bonus_clue" && Boolean(state.responderId),
+    hostParticipantId: state.hostParticipantId,
+    hostName: state.hostParticipantId ? participantName(state.hostParticipantId) : null,
+    isHost: participantId !== null && participantId === state.hostParticipantId,
+    activeQuestion: activeQuestion ? {
+      id: activeQuestion.id,
+      categoryName: JEOPARDY_CATEGORIES.find((category) => category.id === activeQuestion.categoryId)?.name || "Category",
+      value: activeQuestion.value,
+      clue: state.status === "bonus_clue" || state.status === "bonus_done" ? activeQuestion.bonusClue || activeQuestion.clue : activeQuestion.clue,
+      answer: forAdmin && state.lastResult?.questionId === activeQuestion.id &&
+        state.lastResult.correct &&
+        state.lastResult.phase === (state.status === "bonus_clue" ? "bonus" : "clue")
+        ? state.lastResult.answer
+        : undefined,
+      hasBonus: Boolean(activeQuestion.bonusClue),
+    } : null,
+    buzzedParticipantName: state.buzzedParticipantId ? participantName(state.buzzedParticipantId) : null,
+    responderName: state.responderId ? participantName(state.responderId) : null,
+    answerReveal: state.lastResult &&
+      (!activeQuestion || forAdmin && (state.lastResult.correct || state.lastResult.phase === "bonus")) ? {
+      answer: state.lastResult.answer,
+      participantName: participantName(state.lastResult.participantId),
+      correct: state.lastResult.correct,
+      points: state.lastResult.points,
+      questionValue: state.lastResult.questionValue,
+      hostAwarded: state.lastResult.hostAwarded === true,
+      penaltyParticipantNames: (state.lastResult.penaltyParticipantIds || [])
+        .map((id) => participantName(id)),
+      penaltyPoints: state.lastResult.penaltyPoints || 0,
+    } : null,
+    canBuzz,
+    triedParticipantIds: state.triedParticipantIds,
+    remainingQuestionCount: JEOPARDY_QUESTIONS.length - state.usedQuestionIds.length,
+  };
+}
+
+function getActiveJeopardyQuestion(candidate) {
+  return JEOPARDY_QUESTIONS.find((question) => question.id === candidate.jeopardy?.activeQuestionId) || null;
+}
+
+function finishJeopardyQuestion(state, questionId, outcome) {
+  if (!state.usedQuestionIds.includes(questionId)) state.usedQuestionIds.push(questionId);
+  state.activeQuestionId = null;
+  state.status = "board";
+  state.buzzedParticipantId = null;
+  state.triedParticipantIds = [];
+  state.responderId = null;
+  state.lastOutcome = outcome;
+}
+
+function awardJeopardyHost(candidate, question, phase, penaltyParticipantIds = [], penaltyPoints = question.value, awardedPoints = question.value) {
+  const state = candidate.jeopardy;
+  const host = candidate.participants.find((participant) => participant.id === state.hostParticipantId);
+  if (!host) return false;
+  host.balance += awardedPoints;
+  state.scores[host.id] = (state.scores[host.id] || 0) + awardedPoints;
+  state.lastResult = {
+    questionId: question.id,
+    phase,
+    answer: phase === "bonus" ? question.bonusAnswer : question.answer,
+    participantId: host.id,
+    correct: false,
+    hostAwarded: true,
+    points: awardedPoints,
+    questionValue: question.value,
+    penaltyParticipantIds,
+    penaltyPoints: penaltyParticipantIds.length ? penaltyPoints : 0,
+  };
+  return true;
 }
 
 function publicAuction(
@@ -411,12 +537,14 @@ function adminState() {
       )?.name || "",
     drawnParticipantId: getDrawnParticipantId(game, participant) || "",
     ready: isProfileComplete(game, participant),
+    isJeopardyHost: participant.isJeopardyHost === true,
   }));
   const incompleteProfileCount = game.participants.filter(
     (participant) => !isProfileComplete(game, participant),
   ).length;
   return {
     participants,
+    joinAddresses: getJoinAddresses(),
     wheelCandidates: getNextGiftCandidates(game).map((giftId) => {
       const owner = game.participants.find(
         (participant) => participant.id === giftId,
@@ -432,6 +560,8 @@ function adminState() {
       };
     }),
     gamePhase: getGamePhase(game),
+    jeopardyIntermission: Boolean(game.jeopardyIntermission),
+    jeopardy: game.jeopardyIntermission ? jeopardySnapshot(true) : null,
     gameComplete: isGameComplete(game),
     nextAuctionKind: getNextAuctionKind(game),
     gameStarted: game.auctions.length > 0,
@@ -481,6 +611,22 @@ function adminState() {
   };
 }
 
+function getJoinAddresses() {
+  const urls = [];
+  for (const [interfaceName, addresses] of Object.entries(os.networkInterfaces())) {
+    if (/virtual|vmware|virtualbox|wsl|hyper-v|docker|loopback/i.test(interfaceName)) continue;
+    for (const address of addresses || []) {
+      if (address.family !== "IPv4" || address.internal) continue;
+      const octets = address.address.split(".").map(Number);
+      const isPrivate = octets[0] === 10 ||
+        (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+        (octets[0] === 192 && octets[1] === 168);
+      if (isPrivate) urls.push(`http://${address.address}:${PORT}`);
+    }
+  }
+  return [...new Set(urls)];
+}
+
 function playerState(session) {
   const participant = game.participants.find(
     (entry) => entry.id === session.participantId,
@@ -498,6 +644,8 @@ function playerState(session) {
     participant: playerParticipantSummary(participant),
     round: game.round,
     gamePhase: getGamePhase(game),
+    jeopardyIntermission: Boolean(game.jeopardyIntermission),
+    jeopardy: game.jeopardyIntermission ? jeopardySnapshot(false, participant.id) : null,
     receivedGift: getGamePhase(game) === 2 && participant.wonGiftId
       ? giftSummary(participant.wonGiftId)
       : null,
@@ -607,6 +755,134 @@ async function handleApi(request, response, url) {
     jsonResponse(response, 200, { reset: result });
     return;
   }
+  if (pathname === "/api/admin/game/jeopardy/continue" && request.method === "POST") {
+    getSession(request, "admin");
+    if (game.jeopardy?.activeQuestionId) {
+      throw new GameError("Finish the active Jeopardy question before starting Round 2.");
+    }
+    updateGame(startRoundTwo);
+    jsonResponse(response, 200, { ok: true });
+    return;
+  }
+  if (pathname.startsWith("/api/admin/jeopardy/") && request.method === "POST") {
+    getSession(request, "admin");
+    if (!game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
+    const body = await readJson(request);
+    const action = pathname.slice("/api/admin/jeopardy/".length);
+    const result = updateGame((candidate) => {
+      const state = candidate.jeopardy;
+      if (action === "select") {
+        const question = JEOPARDY_QUESTIONS.find((entry) => entry.id === body.questionId);
+        if (!question) throw new GameError("Choose a question from the board.");
+        if (state.status !== "board" || state.activeQuestionId) throw new GameError("Finish the current question first.");
+        if (state.usedQuestionIds.includes(question.id)) throw new GameError("That question has already been played.");
+        state.activeQuestionId = question.id;
+        state.status = "clue";
+        state.buzzedParticipantId = null;
+        state.triedParticipantIds = [];
+        state.responderId = null;
+        state.lastResult = null;
+        return question;
+      }
+      if (action === "judge") {
+        const question = getActiveJeopardyQuestion(candidate);
+        if (!question || !["clue", "bonus_clue"].includes(state.status) ||
+          (state.status === "clue" && !state.buzzedParticipantId) ||
+          (state.status === "bonus_clue" && !state.responderId)) {
+          throw new GameError("No participant is waiting for an answer.");
+        }
+        const isBonusQuestion = state.status === "bonus_clue";
+        const answererId = isBonusQuestion ? state.responderId : state.buzzedParticipantId;
+        const answer = isBonusQuestion ? question.bonusAnswer : question.answer;
+        if (body.correct === true) {
+          const points = isBonusQuestion ? question.value * 2 : question.value;
+          state.scores[answererId] = (state.scores[answererId] || 0) + points;
+          candidate.participants.find((participant) => participant.id === answererId).balance += points;
+          state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: true, points, questionValue: question.value };
+          if (state.status === "clue" && question.bonusClue) {
+            state.responderId = answererId;
+            state.status = "bonus_ready";
+            state.buzzedParticipantId = null;
+            return { correct: true, bonusAvailable: true, points: question.value };
+          }
+          finishJeopardyQuestion(state, question.id, state.status === "bonus_clue" ? "bonus_complete" : "complete");
+          return { correct: true, bonusAvailable: false, points };
+        }
+        const points = isBonusQuestion ? question.value * 2 : question.value;
+        state.scores[answererId] = (state.scores[answererId] || 0) - points;
+        candidate.participants.find((participant) => participant.id === answererId).balance -= points;
+        state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: false, points: -points, questionValue: question.value };
+        if (state.status === "bonus_clue") {
+          awardJeopardyHost(candidate, question, "bonus", [answererId], points, points);
+          finishJeopardyQuestion(state, question.id, "bonus_missed");
+          return { correct: false, bonusAvailable: false, points: 0 };
+        }
+        state.triedParticipantIds.push(answererId);
+        state.buzzedParticipantId = null;
+        if (!candidate.participants.some((participant) =>
+          participant.id !== state.hostParticipantId &&
+          !state.triedParticipantIds.includes(participant.id))) {
+          awardJeopardyHost(candidate, question, "clue", state.triedParticipantIds);
+          finishJeopardyQuestion(state, question.id, "no_more_buzzers");
+        }
+        return { correct: false, bonusAvailable: false, points: 0 };
+      }
+      if (action === "bonus") {
+        const question = getActiveJeopardyQuestion(candidate);
+        if (!question?.bonusClue || state.status !== "bonus_ready" || !state.responderId) {
+          throw new GameError("No bonus question is ready.");
+        }
+        state.scores[state.responderId] = (state.scores[state.responderId] || 0) - question.value;
+        const responder = candidate.participants.find((participant) => participant.id === state.responderId);
+        if (responder) responder.balance -= question.value;
+        state.status = "bonus_clue";
+        return { ok: true, rolledBackPoints: question.value };
+      }
+      if (action === "skip-bonus") {
+        const question = getActiveJeopardyQuestion(candidate);
+        if (!question?.bonusClue || state.status !== "bonus_ready") {
+          throw new GameError("There is no bonus question to skip.");
+        }
+        awardJeopardyHost(candidate, question, "bonus");
+        finishJeopardyQuestion(state, question.id, "bonus_skipped");
+        return { ok: true };
+      }
+      if (action === "skip") {
+        const question = getActiveJeopardyQuestion(candidate);
+        if (!question || state.buzzedParticipantId) throw new GameError("Clear the current answer before skipping this clue.");
+        if (state.status === "bonus_clue") throw new GameError("The revealed bonus question must be judged, not skipped.");
+        awardJeopardyHost(candidate, question, "clue");
+        finishJeopardyQuestion(state, question.id, "skipped");
+        return { ok: true };
+      }
+      throw new GameError("Unknown Jeopardy action.", 404);
+    });
+    jsonResponse(response, 200, { result, jeopardy: jeopardySnapshot(true) });
+    return;
+  }
+  if (pathname === "/api/player/jeopardy/buzz" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    if (!game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
+    updateGame((candidate) => {
+      const state = candidate.jeopardy;
+      if (!["clue", "bonus_clue"].includes(state.status) || !getActiveJeopardyQuestion(candidate)) {
+        throw new GameError("There is no open Jeopardy clue to buzz in on.");
+      }
+      if (state.status === "bonus_clue") {
+        throw new GameError("The bonus question is answered directly by the original contestant, without buzzing.", 403);
+      }
+      if (state.buzzedParticipantId) throw new GameError("Someone already buzzed in.", 409);
+      if (session.participantId === state.hostParticipantId) {
+        throw new GameError("The Jeopardy host does not buzz in.", 403);
+      }
+      if (state.status === "clue" && state.triedParticipantIds.includes(session.participantId)) {
+        throw new GameError("You already tried this clue.", 403);
+      }
+      state.buzzedParticipantId = session.participantId;
+    });
+    jsonResponse(response, 200, { ok: true });
+    return;
+  }
   if (pathname === "/api/player/state" && request.method === "GET") {
     const session = getSession(request, "participant");
     jsonResponse(response, 200, playerState(session));
@@ -630,6 +906,24 @@ async function handleApi(request, response, url) {
   const participantMatch = pathname.match(
     /^\/api\/admin\/participants\/([0-9a-f-]+)$/,
   );
+  const hostMatch = pathname.match(
+    /^\/api\/admin\/participants\/([0-9a-f-]+)\/jeopardy-host$/,
+  );
+  if (request.method === "POST" && hostMatch) {
+    getSession(request, "admin");
+    const body = await readJson(request);
+    const participant = updateGame((candidate) =>
+      setJeopardyHost(candidate, hostMatch[1], body.isHost),
+    );
+    jsonResponse(response, 200, {
+      participant: {
+        id: participant.id,
+        name: participant.name,
+        isJeopardyHost: participant.isJeopardyHost,
+      },
+    });
+    return;
+  }
   if (request.method === "DELETE" && participantMatch) {
     getSession(request, "admin");
     const removedParticipant = updateGame((candidate) =>
