@@ -34,6 +34,18 @@ const {
   updateParticipantProfile,
 } = require("./game");
 const { JEOPARDY_CATEGORIES, JEOPARDY_QUESTIONS, createJeopardyState } = require("./jeopardy");
+const { canStartMindRound, createMindGame, playMindCard, startMindRound, useMindShuriken } = require("./mind");
+const {
+  advanceNightStep,
+  createWerewolfGame,
+  resolveDayVote,
+  setRoleCount,
+  snapshotWerewolf,
+  startWerewolf,
+  submitDayVote,
+  submitNightAction,
+  hunterShoot,
+} = require("./werewolf");
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const DATA_DIRECTORY = process.env.DATA_DIR || path.join(__dirname, "data");
@@ -144,6 +156,41 @@ function loadGame() {
         parsed.participants.find((participant) => participant.isJeopardyHost)?.id || null,
       );
       saveGame(parsed);
+    }
+    if (!parsed.mindGame || !Array.isArray(parsed.mindGame.usedNumbers) ||
+      !parsed.mindGame.hands || !Array.isArray(parsed.mindGame.plays)) {
+      parsed.mindGame = createMindGame();
+      saveGame(parsed);
+    } else if (parsed.mindGame.lives === undefined || parsed.mindGame.shurikens === undefined) {
+      parsed.mindGame.lives = parsed.mindGame.status === "lost" ? 0 : 3;
+      parsed.mindGame.maxLives = 3;
+      parsed.mindGame.shurikens = 1;
+      parsed.mindGame.maxShurikens = 1;
+      parsed.mindGame.roundNotice = "";
+      saveGame(parsed);
+    }
+    if (!parsed.werewolf) {
+      parsed.werewolf = createWerewolfGame();
+      saveGame(parsed);
+    } else {
+      let werewolfMigrated = false;
+      if (!Array.isArray(parsed.werewolf.bittenIds)) {
+        parsed.werewolf.bittenIds = (parsed.werewolf.pendingBites || []).map((bite) => bite.targetId);
+        werewolfMigrated = true;
+      }
+      if (!Array.isArray(parsed.werewolf.originalVampireIds)) {
+        parsed.werewolf.originalVampireIds = Object.entries(parsed.werewolf.originalRoles || {})
+          .filter(([, role]) => role === "vampire")
+          .map(([participantId]) => participantId);
+        werewolfMigrated = true;
+      }
+      if (!Array.isArray(parsed.werewolf.winnerIds)) {
+        parsed.werewolf.winnerIds = parsed.werewolf.winner === "Vampires"
+          ? [...parsed.werewolf.originalVampireIds]
+          : parsed.werewolf.winner === "Tanner" ? (parsed.werewolf.deaths || []).filter((death) => death.role === "tanner").map((death) => death.participantId) : [];
+        werewolfMigrated = true;
+      }
+      if (werewolfMigrated) saveGame(parsed);
     }
     let hostFlagMigrated = false;
     for (const participant of parsed.participants) {
@@ -562,6 +609,8 @@ function adminState() {
     gamePhase: getGamePhase(game),
     jeopardyIntermission: Boolean(game.jeopardyIntermission),
     jeopardy: game.jeopardyIntermission ? jeopardySnapshot(true) : null,
+    mindGame: mindGameSnapshot(),
+    werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }),
     gameComplete: isGameComplete(game),
     nextAuctionKind: getNextAuctionKind(game),
     gameStarted: game.auctions.length > 0,
@@ -646,6 +695,8 @@ function playerState(session) {
     gamePhase: getGamePhase(game),
     jeopardyIntermission: Boolean(game.jeopardyIntermission),
     jeopardy: game.jeopardyIntermission ? jeopardySnapshot(false, participant.id) : null,
+    mindGame: mindGameSnapshot(participant.id),
+    werewolf: snapshotWerewolf(game.werewolf, game.participants, { participantId: participant.id }),
     receivedGift: getGamePhase(game) === 2 && participant.wonGiftId
       ? giftSummary(participant.wonGiftId)
       : null,
@@ -700,6 +751,33 @@ function playerState(session) {
   };
 }
 
+function mindGameSnapshot(participantId = null) {
+  const state = game.mindGame || createMindGame();
+  const participantCount = game.participants.length;
+  return {
+    round: state.round,
+    status: state.status,
+    maxNumber: state.maxNumber,
+    lives: state.lives,
+    maxLives: state.maxLives,
+    shurikens: state.shurikens,
+    maxShurikens: state.maxShurikens,
+    roundNotice: state.roundNotice,
+    usedNumberCount: state.usedNumbers.length,
+    deckRemaining: Math.max(0, state.maxNumber - state.usedNumbers.length),
+    cardsPerParticipant: state.status === "active" ? state.round : state.round + 1,
+    canStartRound: canStartMindRound(state, participantCount),
+    cardsRemainingByParticipant: game.participants.map((participant) => ({
+      id: participant.id,
+      name: participant.name,
+      count: (state.hands[participant.id] || []).length,
+    })),
+    hand: participantId ? [...(state.hands[participantId] || [])] : null,
+    playedCards: state.plays.map((play) => ({ ...play })),
+    isActive: state.status === "active",
+  };
+}
+
 function createSession(role, participantId = null) {
   const token = randomBytes(32).toString("hex");
   sessions.set(token, { role, participantId });
@@ -747,6 +825,85 @@ async function handleApi(request, response, url) {
   if (pathname === "/api/admin/state" && request.method === "GET") {
     getSession(request, "admin");
     jsonResponse(response, 200, adminState());
+    return;
+  }
+  if (pathname === "/api/admin/minigames/mind/start-round" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      try {
+        return startMindRound(candidate.mindGame, candidate.participants);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, mindGame: mindGameSnapshot() });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/mind/reset" && request.method === "POST") {
+    getSession(request, "admin");
+    updateGame((candidate) => {
+      candidate.mindGame = createMindGame();
+    });
+    jsonResponse(response, 200, { mindGame: mindGameSnapshot() });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/role-count" && request.method === "POST") {
+    getSession(request, "admin");
+    const body = await readJson(request);
+    updateGame((candidate) => {
+      try {
+        setRoleCount(candidate.werewolf, candidate.participants.length, body.roleId, body.count);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/start" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      try {
+        return startWerewolf(candidate.werewolf, candidate.participants);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/advance-night" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      try {
+        return advanceNightStep(candidate.werewolf, candidate.participants);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/close-vote" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      try {
+        return resolveDayVote(candidate.werewolf, candidate.participants);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/reset" && request.method === "POST") {
+    getSession(request, "admin");
+    updateGame((candidate) => {
+      const roleCounts = candidate.werewolf.roleCounts;
+      candidate.werewolf = createWerewolfGame();
+      candidate.werewolf.roleCounts = roleCounts;
+    });
+    jsonResponse(response, 200, { werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }) });
     return;
   }
   if (pathname === "/api/admin/game/reset" && request.method === "POST") {
@@ -886,6 +1043,72 @@ async function handleApi(request, response, url) {
   if (pathname === "/api/player/state" && request.method === "GET") {
     const session = getSession(request, "participant");
     jsonResponse(response, 200, playerState(session));
+    return;
+  }
+  if (pathname === "/api/player/minigames/mind/play" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      if (!Number.isSafeInteger(body.number)) throw new GameError("Choose one of your number cards.");
+      try {
+        return playMindCard(candidate.mindGame, candidate.participants, session.participantId, body.number);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, mindGame: mindGameSnapshot(session.participantId) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/mind/shuriken" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const result = updateGame((candidate) => {
+      try {
+        return useMindShuriken(candidate.mindGame, candidate.participants);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, mindGame: mindGameSnapshot(session.participantId) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/werewolf/action" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      try {
+        return submitNightAction(candidate.werewolf, candidate.participants, session.participantId, body);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { participantId: session.participantId }) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/werewolf/vote" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      try {
+        return submitDayVote(candidate.werewolf, session.participantId, body.targetId);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { participantId: session.participantId }) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/werewolf/hunter" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      if (candidate.werewolf.hunterId !== session.participantId) throw new GameError("You are not the Hunter choosing a target.");
+      try {
+        return hunterShoot(candidate.werewolf, candidate.participants, body.targetId);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, werewolf: snapshotWerewolf(game.werewolf, game.participants, { participantId: session.participantId }) });
     return;
   }
 

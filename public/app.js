@@ -8,6 +8,9 @@ let pollingTimer = null;
 let addParticipantFormOpen = null;
 let profileFormOpen = false;
 let wheelSpinning = false;
+let currentView = "auction";
+let selectedMiniGame = null;
+let lastAnimatedMindPlayId = null;
 const expandedParticipantDetails = new Set();
 
 function readSession() {
@@ -326,6 +329,7 @@ function topbar(roleLabel) {
         <h1>Secret Santa Auction</h1>
       </div>
       <div class="topbar-actions">
+        <button class="button secondary small" type="button" id="header-mini-games">${currentView === "minigames" ? "Back to game" : "Mini games"}</button>
         ${roleLabel === "Admin" ? `<button class="button danger small" type="button" id="reset-game">Reset game</button>` : ""}
         <span class="subtle">${escapeHtml(roleLabel)}</span>
         <button class="button secondary small" type="button" id="sign-out">Sign out</button>
@@ -335,6 +339,47 @@ function topbar(roleLabel) {
 
 function wireSignOut() {
   document.querySelector("#sign-out")?.addEventListener("click", () => signOut());
+  document.querySelector("#header-mini-games")?.addEventListener("click", () => {
+    currentView = currentView === "minigames" ? "auction" : "minigames";
+    selectedMiniGame = null;
+    loadDashboard();
+  });
+}
+
+function renderMiniGamesHub(mindGame, werewolf) {
+  const status = mindGame.status === "active"
+    ? `Round ${mindGame.round} in progress · ${mindGame.lives} lives · ${mindGame.shurikens} shuriken`
+    : mindGame.status === "lost"
+      ? "Game over · group lost"
+      : mindGame.status === "won"
+        ? "Game over · all rounds cleared"
+    : mindGame.round
+      ? `Last played: Round ${mindGame.round}`
+      : "Ready to start";
+  const werewolfStatus = werewolf.status === "setup"
+    ? "Set roles before play"
+    : werewolf.status === "finished"
+      ? `${werewolf.winner} won`
+      : werewolf.status === "night"
+        ? `Night ${werewolf.night}`
+        : werewolf.status === "day"
+          ? "Day vote"
+          : "Hunter action";
+  return `<main class="mini-games-hub"><section class="card mini-games-panel"><p class="eyebrow">Game library</p><h2>Mini games</h2><p class="muted">Choose a game to open it. More games can be added to this list.</p><div class="mini-game-list"><button class="mini-game-tile" type="button" data-open-mini-game="mind"><span class="mini-game-icon" aria-hidden="true">M</span><span class="mini-game-info"><strong>The Mind</strong><span>Play number cards in ascending order without talking.</span></span><span class="mini-game-status">${status}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button><button class="mini-game-tile" type="button" data-open-mini-game="werewolf"><span class="mini-game-icon werewolf-game-icon" aria-hidden="true">W</span><span class="mini-game-info"><strong>Werewolf</strong><span>Hidden roles, night actions, and village votes.</span></span><span class="mini-game-status">${escapeHtml(werewolfStatus)}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button></div></section></main>`;
+}
+
+function wireMiniGamesHub() {
+  document.querySelectorAll("[data-open-mini-game]").forEach((button) => button.addEventListener("click", () => {
+    selectedMiniGame = button.dataset.openMiniGame;
+    loadDashboard();
+  }));
+}
+
+function wireMiniGameNavigation() {
+  document.querySelector("#mini-games-list")?.addEventListener("click", () => {
+    selectedMiniGame = null;
+    loadDashboard();
+  });
 }
 
 function renderParticipantRow(participant, canDelete) {
@@ -464,11 +509,53 @@ function renderAdminAuction(auction, state) {
 
 function renderAdmin(state) {
   if (wheelSpinning) return;
-  if (!state.gameStarted && document.activeElement?.closest("#add-participant")) {
+  if (currentView !== "minigames" && !state.gameStarted && document.activeElement?.closest("#add-participant")) {
     updateAdminReadiness(state);
     return;
   }
+  if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-role-count")) return;
   const notice = noticeHtml();
+  if (currentView === "minigames") {
+    if (!selectedMiniGame) {
+      app.innerHTML = `${topbar("Admin")}${notice}${renderMiniGamesHub(state.mindGame, state.werewolf)}`;
+      wireSignOut();
+      wireMiniGamesHub();
+      return;
+    }
+    if (selectedMiniGame === "werewolf") {
+      app.innerHTML = `${topbar("Admin")}${notice}${renderWerewolfAdmin(state.werewolf, state.participants)}`;
+      wireSignOut();
+      wireMiniGameNavigation();
+      wireWerewolfActions(true, state.werewolf);
+      return;
+    }
+    app.innerHTML = `${topbar("Admin")}${notice}${renderMindGame(true, state.mindGame)}`;
+    wireSignOut();
+    wireMiniGameNavigation();
+    document.querySelector("#mind-start-round")?.addEventListener("click", async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        const result = await api("/api/admin/minigames/mind/start-round", { method: "POST" });
+        latestNotice = { message: `The Mind round ${result.result.round} is ready.`, kind: "success" };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+    document.querySelector("#mind-reset-game")?.addEventListener("click", async (event) => {
+      event.currentTarget.disabled = true;
+      try {
+        await api("/api/admin/minigames/mind/reset", { method: "POST" });
+        latestNotice = { message: "A new Mind game is ready. Deal round 1 when everyone is ready.", kind: "success" };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+    return;
+  }
   if (state.jeopardyIntermission) {
     app.innerHTML = `
       ${topbar("Admin")}
@@ -579,6 +666,207 @@ function renderJeopardyIntermission(isAdmin, jeopardy) {
       ${scoreTable}
       ${isAdmin ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p><button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button><button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>` : `<p class="notice">Scores are just for Jeopardy and donâ€™t change auction balances.</p>`}
     </section>`;
+}
+
+function renderMindGame(isAdmin, mindGame, participant = null) {
+  const playedCards = mindGame.playedCards || [];
+  const latestPlay = [...playedCards].reverse().find((play) => play.kind !== "missed") || playedCards.at(-1);
+  const animateLatest = isAdmin && latestPlay && latestPlay.id !== lastAnimatedMindPlayId;
+  if (animateLatest) lastAnimatedMindPlayId = latestPlay.id;
+  const statusText = mindGame.status === "active"
+    ? `Round ${mindGame.round} is in progress. Play the lowest card you think is next.`
+    : mindGame.status === "lost"
+      ? "Game over. The group ran out of shared lives."
+      : mindGame.status === "won"
+        ? "All available rounds were cleared in ascending order. The group wins!"
+    : mindGame.status === "complete"
+      ? `Round ${mindGame.round} is complete. Deal the next round when everyone is ready.`
+      : "Start a round to deal everyone their private number cards.";
+  const roundAction = isAdmin && ["lost", "won"].includes(mindGame.status)
+    ? `<button class="button" id="mind-reset-game" type="button">Start a new Mind game</button>`
+    : isAdmin && mindGame.canStartRound
+    ? `<button class="button" id="mind-start-round" type="button">Deal round ${mindGame.round + 1}</button>`
+    : isAdmin && mindGame.status === "active"
+      ? `<p class="notice">The next round deals automatically after everyone plays all their cards in order.</p>`
+      : isAdmin && mindGame.status !== "active"
+        ? `<p class="notice">There are not enough unused numbers for another round. The number deck has ${mindGame.deckRemaining} cards left.</p>`
+        : "";
+  const newestCard = latestPlay
+    ? `<article class="mind-reveal-card ${animateLatest ? "is-dealing" : ""}" aria-live="polite"><span class="eyebrow">${latestPlay.kind === "shuriken" ? "Shuriken card" : latestPlay.missedNumber ? "A lower card was waiting · 1 life lost" : "Last card played"}</span><strong>${latestPlay.number}</strong><span>${escapeHtml(latestPlay.participantName)}${latestPlay.missedNumber ? ` · ${latestPlay.missedNumber} was still waiting` : ""}</span></article>`
+    : `<article class="mind-reveal-card mind-reveal-empty"><span class="eyebrow">${mindGame.status === "active" ? "Round is ready" : "The Mind"}</span><strong>—</strong><span>${mindGame.status === "active" ? "Waiting for the first card" : "Play number cards in ascending order"}</span></article>`;
+  const progress = mindGame.cardsRemainingByParticipant?.map((entry) => `<div class="mind-progress-row"><span>${escapeHtml(entry.name)}</span><strong>${entry.count} left</strong></div>`).join("") || "";
+  const playHistory = playedCards.length
+    ? `<ol class="mind-play-history">${[...playedCards].reverse().map((play) => `<li class="${play.kind === "missed" ? "mind-missed" : ""}"><span class="mind-history-round">${play.kind === "shuriken" ? "Shuriken" : play.kind === "missed" ? "Discarded" : `Round ${play.round}`}</span><strong>${play.number}</strong><span>${escapeHtml(play.participantName)}${play.kind === "missed" ? ` · skipped when ${play.causedBy} was played` : play.missedNumber ? ` · life lost; ${play.missedNumber} was lower` : ""}</span></li>`).join("")}</ol>`
+    : `<p class="empty-state">Played cards will appear here in order.</p>`;
+  const hand = participant && ["active", "lost"].includes(mindGame.status)
+    ? `<section class="card mind-hand-card"><p class="eyebrow">Your cards · Round ${mindGame.round}</p><h2>${mindGame.status === "lost" ? "The group lost" : "Choose a number"}</h2><p class="muted">${mindGame.status === "lost" ? "The game has ended. These are the cards you still had." : "Play the card you think is lowest. Your numbers stay private until you put a card down."}</p><div class="mind-hand">${(mindGame.hand || []).map((number) => mindGame.status === "active" ? `<button class="mind-hand-card-button" type="button" data-mind-card="${number}"><span>Number</span><strong>${number}</strong><span>Play card</span></button>` : `<div class="mind-hand-card-button mind-card-final"><span>Number</span><strong>${number}</strong><span>Game over</span></div>`).join("") || `<p class="success">You have no unplayed cards.</p>`}</div>${mindGame.status === "active" && mindGame.shurikens > 0 ? `<button class="button secondary mind-shuriken-button" id="use-mind-shuriken" type="button">Use shared shuriken · ${mindGame.shurikens} left</button>` : ""}</section>`
+    : participant
+      ? `<section class="card mind-hand-card"><p class="eyebrow">Your cards</p><h2>${mindGame.status === "lost" ? "The group lost" : mindGame.status === "won" ? "The group wins" : mindGame.status === "complete" ? "Round complete" : "Waiting for the next round"}</h2><p class="muted">${mindGame.status === "lost" ? "A number was played out of order, so the game has ended. Ask the admin to start a new game." : mindGame.status === "won" ? "The group cleared every available round in ascending order." : mindGame.status === "complete" ? "You played all your cards. The admin can deal the next round." : "Your numbers will appear here when the admin deals a round."}</p></section>`
+      : "";
+  return `<main class="mind-game-layout"><section class="card mind-game-card"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / The Mind</span></div><div class="mind-game-heading"><div><p class="eyebrow">Mini games · The Mind</p><h2>The Mind</h2><p class="muted">${escapeHtml(statusText)}</p><p class="subtle">Numbers range from 1 to ${mindGame.maxNumber}. The range grows by 20 for each player above four; a dealt number is never reused during this game.</p></div>${roundAction}</div><div class="mind-resource-bar"><span>Shared lives <strong>${mindGame.lives}/${mindGame.maxLives}</strong></span><span>Shared shuriken <strong>${mindGame.shurikens}/${mindGame.maxShurikens}</strong></span></div>${mindGame.roundNotice ? `<p class="notice mind-round-notice" role="status">${escapeHtml(mindGame.roundNotice)}</p>` : ""}<div class="mind-admin-stage">${newestCard}<div class="mind-progress"><h3>Cards remaining</h3>${progress}</div></div><section class="mind-history-section"><p class="eyebrow">Cards played</p>${playHistory}</section></section>${hand}</main>`;
+}
+
+function renderWerewolfRoleSelect(name, label, targets, id = "") {
+  return `<label class="field" for="${escapeHtml(id || name)}">${escapeHtml(label)}<select id="${escapeHtml(id || name)}" name="${escapeHtml(name)}" required><option value="">Choose a player</option>${targets.map((target) => `<option value="${escapeHtml(target.id)}">${escapeHtml(target.name)}</option>`).join("")}</select></label>`;
+}
+
+function renderWerewolfSetup(werewolf, participants) {
+  const roles = werewolf.roleList || [];
+  const counts = werewolf.roleCounts || {};
+  const inputs = roles.map((role) => {
+    const count = counts[role.id] || 0;
+    const max = Math.max(0, werewolf.requiredRoleCount - werewolf.selectedRoleCount + count);
+    return `<div class="werewolf-role-row"><div class="werewolf-role-copy"><strong>${escapeHtml(role.name)}</strong><span>${escapeHtml(role.description)}</span></div><label class="werewolf-count-label" for="role-count-${escapeHtml(role.id)}">Cards</label><input class="werewolf-role-count" id="role-count-${escapeHtml(role.id)}" data-role-id="${escapeHtml(role.id)}" type="number" min="0" max="${max}" step="1" value="${count}"></div>`;
+  }).join("");
+  const exact = werewolf.selectedRoleCount === werewolf.requiredRoleCount;
+  return `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Mini games · Werewolf setup</p><h2>Choose the roles</h2><p class="muted">There are ${participants.length} participants, so select exactly ${werewolf.requiredRoleCount} role cards. Three cards will be placed face down in the center; the other cards are dealt one to each player.</p><div class="werewolf-setup-summary"><strong>${werewolf.selectedRoleCount} / ${werewolf.requiredRoleCount} cards selected</strong><span>${exact ? "Ready to deal" : `${werewolf.rolesRemainingToSelect} more card${werewolf.rolesRemainingToSelect === 1 ? "" : "s"} needed`}</span><div class="werewolf-center-cards" aria-label="Three face-down center cards"><span>?</span><span>?</span><span>?</span></div><small>3 face-down center cards</small></div><div class="werewolf-role-list">${inputs}</div><button class="button full" id="werewolf-start" type="button" ${exact && participants.length >= 3 ? "" : "disabled"}>Shuffle and deal roles</button></section></main>`;
+}
+
+function renderWerewolfNightAction(werewolf) {
+  const you = werewolf.you;
+  if (!you?.prompt) return you?.stepMessage ? `<p class="notice">${escapeHtml(you.stepMessage)}</p>` : "";
+  const privateMessage = you.stepMessage ? `<p class="notice">${escapeHtml(you.stepMessage)}</p>` : "";
+  if (you.actionSubmitted) return `${privateMessage}<p class="success">Your ${escapeHtml(you.prompt.type)} action is submitted. Wait for the moderator.</p>`;
+  const prompt = you.prompt;
+  let fields = "";
+  if (prompt.type === "swap-two") {
+    fields = `${renderWerewolfRoleSelect("firstId", "First player", prompt.targets, "werewolf-first-target")}${renderWerewolfRoleSelect("secondId", "Second player", prompt.targets, "werewolf-second-target")}`;
+  } else if (prompt.type === "seer") {
+    const targets = [
+      ...prompt.targets.map((target) => ({ id: `player:${target.id}`, name: `${target.name}'s card` })),
+      ...prompt.centerCards.map((index) => ({ id: `center:${index}`, name: `Center card ${index + 1}` })),
+    ];
+    fields = renderWerewolfRoleSelect("seerTarget", "Card to inspect", targets, "werewolf-seer-target");
+  } else {
+    fields = renderWerewolfRoleSelect("targetId", "Choose a player", prompt.targets, "werewolf-target");
+    if (prompt.type === "vampire") fields += `<label class="field" for="werewolf-vampire-mode">Action<select id="werewolf-vampire-mode" name="mode"><option value="bite">Bite (turn after two nights)</option><option value="kill">Kill tonight</option></select></label>`;
+  }
+  return `${privateMessage}<form class="werewolf-form" id="werewolf-action-form" data-action-type="${escapeHtml(prompt.type)}"><p class="notice">${escapeHtml(prompt.message)}</p><div class="werewolf-form-fields">${fields}</div><button class="button full" type="submit">Submit night action</button></form>`;
+}
+
+function renderWerewolfPublicLog(werewolf) {
+  return `<section class="werewolf-log"><h3>Public announcements</h3>${werewolf.publicLog?.length ? `<ul>${werewolf.publicLog.map((entry) => `<li>${escapeHtml(entry)}</li>`).join("")}</ul>` : `<p class="muted">Game announcements will appear here.</p>`}</section>`;
+}
+
+function renderWerewolfAdmin(werewolf, participants) {
+  let body = "";
+  if (werewolf.status === "setup") {
+    body = renderWerewolfSetup(werewolf, participants);
+  } else if (werewolf.status === "night") {
+    const step = werewolf.step;
+    const order = ["Doppelganger", "Knight", "Werewolf", "Henchman", "Vampire", "Seer", "Mason", "Couple", "Troublemaker", "Robber"];
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Moderator</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for: ${step.actors.map(escapeHtml).join(", ")}.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><button class="button full" id="werewolf-advance" type="button" ${werewolf.canAdvance ? "" : "disabled"}>${step ? "Advance to next night role" : "Resolve night"}</button><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Moderator role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+  } else if (werewolf.status === "day") {
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice.</p><div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div><button class="button full" id="werewolf-close-vote" type="button" ${werewolf.votesSubmitted === werewolf.votesRequired ? "" : "disabled"}>Close vote and reveal result</button>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Moderator role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+  } else if (werewolf.status === "hunter") {
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>Waiting for the Hunter</h2><p class="muted">The voted-out Hunter chooses one living player on their own screen.</p>${renderWerewolfPublicLog(werewolf)}</section></main>`;
+  } else if (werewolf.status === "finished") {
+    const originalVampireWinners = werewolf.winner === "Vampires" ? `<p class="success">Original Vampire winner: ${werewolf.winnerPlayers.map((player) => escapeHtml(player.name)).join(", ") || "none"}. Players turned by a bite do not win.</p>` : "";
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Werewolf · Game over</p><h2>${escapeHtml(werewolf.winner)} ${werewolf.winner === "Village" ? "wins" : "win"}</h2><p class="muted">${escapeHtml(werewolf.outcome)}</p>${originalVampireWinners}${renderWerewolfPublicLog(werewolf)}${renderWerewolfAssignments(werewolf.roleAssignments)}<h3>Center cards</h3><div class="werewolf-center-cards werewolf-center-reveal">${werewolf.centerCards.map((card) => `<span>${escapeHtml(card.roleName)}</span>`).join("")}</div><button class="button full" id="werewolf-reset" type="button">Set up another game</button></section></main>`;
+  }
+  return `<div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Werewolf</span></div>${body}`;
+}
+
+function renderWerewolfAssignments(assignments = []) {
+  return `<div class="werewolf-role-assignments">${assignments.map((entry) => `<div><span>${escapeHtml(entry.name)}</span><strong>${escapeHtml(entry.roleName)}</strong><span>${entry.alive ? "Alive" : "Out"}</span></div>`).join("")}</div>`;
+}
+
+function renderWerewolfPlayer(werewolf, participant) {
+  const you = werewolf.you;
+  let body = "";
+  if (werewolf.status === "setup") {
+    body = `<section class="card werewolf-card"><p class="eyebrow">Werewolf · Waiting</p><h2>Wait for the moderator</h2><p class="muted">The moderator is choosing the roles and setting aside three face-down center cards.</p></section>`;
+  } else if (werewolf.status === "night") {
+    body = `<section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night}${werewolf.step ? ` · ${escapeHtml(werewolf.step.name)} wakes` : ""}</p><h2>${you.alive ? `Your card: ${escapeHtml(you.roleName)}` : "You are out"}</h2>${renderWerewolfBiteStatus(you)}${you.alive ? `<p class="muted">${you.stepRole ? `You are acting as ${escapeHtml(werewolf.roleList.find((role) => role.id === you.stepRole)?.name || you.stepRole)}.` : "Keep your role secret and wait for your turn."}</p>${renderWerewolfNightAction(werewolf)}` : `<p class="muted">Watch the rest of the game.</p>`}${renderWerewolfPrivateInfo(you.privateInfo)}</section>`;
+  } else if (werewolf.status === "day") {
+    body = `<section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion</p><h2>${you.alive ? "Discuss and vote" : "You are out"}</h2>${renderWerewolfBiteStatus(you)}${you.alive && you.canVote ? you.hasVoted ? `<p class="success">Your vote is recorded. Wait for the moderator to close voting.</p>` : `<form class="werewolf-form" id="werewolf-vote-form">${renderWerewolfRoleSelect("targetId", "Vote for a player", you.voteOptions)}<button class="button full" type="submit">Cast vote</button></form>` : `<p class="muted">You cannot vote this day.</p>`}${renderWerewolfPublicLog(werewolf)}${renderWerewolfPrivateInfo(you.privateInfo)}</section>`;
+  } else if (werewolf.status === "hunter") {
+    body = `<section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>${you.canHunterShoot ? "Choose someone to take down" : "Waiting for the Hunter"}</h2>${you.canHunterShoot ? `<form class="werewolf-form" id="werewolf-hunter-form">${renderWerewolfRoleSelect("targetId", "Choose a living player", werewolf.targetOptions.filter((target) => target.id !== you.id))}<button class="button danger full" type="submit">Take them down</button></form>` : `<p class="muted">The voted-out Hunter is choosing a target.</p>`}${renderWerewolfPublicLog(werewolf)}</section>`;
+  } else if (werewolf.status === "finished") {
+    const originalVampireWinners = werewolf.winner === "Vampires" ? `<p class="success">Original Vampire winner: ${werewolf.winnerPlayers.map((player) => escapeHtml(player.name)).join(", ") || "none"}. Players turned by a bite do not win.</p>` : "";
+    body = `<section class="card werewolf-card"><p class="eyebrow">Werewolf · Game over</p><h2>${escapeHtml(werewolf.winner)} ${werewolf.winner === "Village" ? "wins" : "win"}</h2><p class="muted">${escapeHtml(werewolf.outcome)}</p>${originalVampireWinners}<p>Your role was <strong>${escapeHtml(you.aliveRoleName || you.roleName)}</strong>.</p>${renderWerewolfAssignments(werewolf.roleAssignments || [])}<h3>Center cards</h3><div class="werewolf-center-cards werewolf-center-reveal">${werewolf.centerCards.map((card) => `<span>${escapeHtml(card.roleName)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}</section>`;
+  }
+  return `<main class="werewolf-layout"><section class="player-hero"><div><p class="eyebrow">Werewolf</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Keep your role card private.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${body}</main>`;
+}
+
+function renderWerewolfPrivateInfo(entries = []) {
+  if (!entries.length) return "";
+  return `<section class="werewolf-private-info"><p class="eyebrow">Private information</p>${entries.map((entry) => `<p>${escapeHtml(entry.message)}</p>`).join("")}</section>`;
+}
+
+function renderWerewolfBiteStatus(you) {
+  if (!you?.wasBitten) return "";
+  const text = you.wasTurnedByBite
+    ? "You were bitten and have turned into a Vampire. You may tell the others, but only the original Vampire wins."
+    : "You were bitten by a Vampire. You may tell the others. If you survive two nights, you will turn into a Vampire; only the original Vampire wins.";
+  return `<p class="notice werewolf-bite-status" role="status">${escapeHtml(text)}</p>`;
+}
+
+function wireWerewolfActions(isAdmin, werewolf) {
+  const send = async (button, endpoint, body, successMessage = "") => {
+    button.disabled = true;
+    try {
+      const result = await api(endpoint, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+      if (successMessage) latestNotice = { message: successMessage, kind: "success" };
+      else if (result.werewolf?.roundNotice) latestNotice = { message: result.werewolf.roundNotice, kind: "notice" };
+      document.activeElement?.blur?.();
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      document.activeElement?.blur?.();
+      await loadDashboard();
+    }
+  };
+
+  document.querySelectorAll(".werewolf-role-count").forEach((input) => input.addEventListener("change", async (event) => {
+    const control = event.currentTarget;
+    await send(control, "/api/admin/minigames/werewolf/role-count", {
+      roleId: control.dataset.roleId,
+      count: Number(control.value),
+    });
+  }));
+  document.querySelector("#werewolf-start")?.addEventListener("click", (event) =>
+    send(event.currentTarget, "/api/admin/minigames/werewolf/start", {}));
+  document.querySelector("#werewolf-advance")?.addEventListener("click", (event) =>
+    send(event.currentTarget, "/api/admin/minigames/werewolf/advance-night", {}));
+  document.querySelector("#werewolf-close-vote")?.addEventListener("click", (event) =>
+    send(event.currentTarget, "/api/admin/minigames/werewolf/close-vote", {}));
+  document.querySelector("#werewolf-reset")?.addEventListener("click", async (event) => {
+    if (!window.confirm("Start a new Werewolf game? Current roles and game progress will be cleared.")) return;
+    await send(event.currentTarget, "/api/admin/minigames/werewolf/reset", {}, "Werewolf setup is ready. Choose the roles for a new game.");
+  });
+
+  document.querySelector("#werewolf-action-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const type = form.dataset.actionType;
+    const body = {};
+    if (type === "swap-two") {
+      body.targetIds = [values.get("firstId"), values.get("secondId")];
+    } else if (type === "seer") {
+      const [targetType, value] = String(values.get("seerTarget") || "").split(":");
+      body.targetType = targetType;
+      if (targetType === "center") body.centerIndex = Number(value);
+      else body.targetId = value;
+    } else {
+      body.targetId = values.get("targetId");
+      if (type === "vampire") body.mode = values.get("mode");
+    }
+    send(form.querySelector("button[type=submit]"), "/api/player/minigames/werewolf/action", body);
+  });
+  document.querySelector("#werewolf-vote-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button[type=submit]");
+    send(button, "/api/player/minigames/werewolf/vote", { targetId: new FormData(form).get("targetId") });
+  });
+  document.querySelector("#werewolf-hunter-form")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button[type=submit]");
+    send(button, "/api/player/minigames/werewolf/hunter", { targetId: new FormData(form).get("targetId") });
+  });
 }
 
 function wireJeopardyAdminActions(jeopardy) {
@@ -973,14 +1261,71 @@ function renderProfileForm(participant, availableParticipants) {
 }
 
 function renderPlayer(state) {
-  if (
+  if (currentView !== "minigames" && (
     document.activeElement?.closest(".bid-form") ||
     document.activeElement?.closest("#profile-form")
-  ) return;
+  )) return;
+  if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-form")) return;
   const participant = state.participant;
   const notice = noticeHtml();
   const gameStarted = !state.canEditProfile;
   const showProfileForm = !gameStarted && (!participant.profileComplete || profileFormOpen);
+  if (currentView === "minigames") {
+    if (!selectedMiniGame) {
+      app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Welcome to the mini games</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Choose a game from the library.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderMiniGamesHub(state.mindGame, state.werewolf)}`;
+      wireSignOut();
+      wireMiniGamesHub();
+      return;
+    }
+    if (selectedMiniGame === "werewolf") {
+      app.innerHTML = `${topbar("Participant")}${notice}${renderWerewolfPlayer(state.werewolf, participant)}`;
+      wireSignOut();
+      wireMiniGameNavigation();
+      wireWerewolfActions(false, state.werewolf);
+      return;
+    }
+    app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Welcome to the mini games</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Your cards are private until you play them.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderMindGame(false, state.mindGame, participant)}`;
+    wireSignOut();
+    wireMiniGameNavigation();
+    document.querySelectorAll("[data-mind-card]").forEach((button) => button.addEventListener("click", async (event) => {
+      const cardButton = event.currentTarget;
+      cardButton.disabled = true;
+      try {
+        const result = await api("/api/player/minigames/mind/play", {
+          method: "POST",
+          body: JSON.stringify({ number: Number(cardButton.dataset.mindCard) }),
+        });
+        latestNotice = {
+          message: result.result.missedNumber
+            ? `You played ${result.result.number} while ${result.result.missedNumber} was still waiting. The group lost one life; ${result.mindGame.lives} remain.${result.mindGame.status === "lost" ? " The group is out of lives and the game is over." : " Lower skipped cards were discarded."}`
+            : result.result.nextRound
+              ? `Round ${result.result.completedRound} cleared. Round ${result.result.nextRound} starts now.`
+              : result.result.completedRound
+                ? `Round ${result.result.completedRound} cleared. The group wins!`
+                : `You played ${result.result.number}.`,
+          kind: result.result.missedNumber ? result.mindGame.status === "lost" ? "error" : "notice" : "success",
+        };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    }));
+    document.querySelector("#use-mind-shuriken")?.addEventListener("click", async (event) => {
+      if (!window.confirm("Use the shared shuriken? It discards the lowest card in every participant's hand.")) return;
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await api("/api/player/minigames/mind/shuriken", { method: "POST" });
+        latestNotice = { message: result.mindGame.roundNotice, kind: "success" };
+        await loadDashboard();
+      } catch (error) {
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+    return;
+  }
   if (state.jeopardyIntermission) {
     app.innerHTML = `
       ${topbar("Participant")}

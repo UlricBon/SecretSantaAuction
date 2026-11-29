@@ -123,6 +123,72 @@ test("Jeopardy bonus flow, judging, answer privacy, buzz lock, and reset work en
   const buzz = (index) => api("/api/player/jeopardy/buzz", { token: playerTokens[index], method: "POST", body: {} });
   const judge = (correct) => post("/api/admin/jeopardy/judge", adminToken, { correct });
 
+  // The Mind shares played cards, but keeps each participant's current hand private.
+  await post("/api/admin/minigames/mind/start-round", adminToken);
+  let mindAdminState = (await adminState()).payload.mindGame;
+  assert.equal(mindAdminState.round, 1);
+  assert.equal(mindAdminState.status, "active");
+  assert.equal(mindAdminState.hand, null);
+  const firstRoundHands = await Promise.all(participants.map(async (_, index) =>
+    (await playerState(index)).payload.mindGame.hand));
+  assert.ok(firstRoundHands.every((hand) => hand.length === 1));
+  const firstRoundCards = firstRoundHands.flat();
+  assert.equal(new Set(firstRoundCards).size, firstRoundCards.length);
+  const firstRoundPlays = firstRoundHands.flatMap((hand, index) => hand.map((number) => ({ number, index })))
+    .sort((left, right) => left.number - right.number);
+  for (const card of firstRoundPlays) {
+    await post("/api/player/minigames/mind/play", playerTokens[card.index], { number: card.number });
+  }
+  mindAdminState = (await adminState()).payload.mindGame;
+  assert.equal(mindAdminState.status, "active");
+  assert.equal(mindAdminState.round, 2);
+  assert.deepEqual(mindAdminState.playedCards.map((play) => play.number), [...firstRoundCards].sort((a, b) => a - b));
+
+  const secondRoundHands = await Promise.all(participants.map(async (_, index) =>
+    (await playerState(index)).payload.mindGame.hand));
+  assert.ok(secondRoundHands.every((hand) => hand.length === 2));
+  assert.equal(new Set([...firstRoundCards, ...secondRoundHands.flat()]).size, firstRoundCards.length + secondRoundHands.flat().length);
+  const secondRoundCards = secondRoundHands.flatMap((hand, index) => hand.map((number) => ({ number, index })));
+  const lowestWaitingCard = secondRoundCards.reduce((lowest, card) => card.number < lowest.number ? card : lowest);
+  const outOfOrderCard = secondRoundCards.find((card) => card.number > lowestWaitingCard.number);
+  await post("/api/player/minigames/mind/play", playerTokens[outOfOrderCard.index], { number: outOfOrderCard.number });
+  assert.equal((await adminState()).payload.mindGame.status, "active");
+  assert.equal((await adminState()).payload.mindGame.lives, 2);
+  assert.equal((await playerState(lowestWaitingCard.index)).payload.mindGame.status, "active");
+  assert.equal((await api("/api/player/minigames/mind/play", {
+    token: playerTokens[lowestWaitingCard.index],
+    method: "POST",
+    body: { number: lowestWaitingCard.number },
+  })).status, 400);
+  await post("/api/player/minigames/mind/shuriken", playerTokens[0]);
+  mindAdminState = (await adminState()).payload.mindGame;
+  assert.equal(mindAdminState.shurikens, 0);
+  assert.ok(mindAdminState.playedCards.some((play) => play.kind === "shuriken"));
+  await post("/api/admin/minigames/mind/reset", adminToken);
+  assert.equal((await adminState()).payload.mindGame.status, "waiting");
+
+  // Werewolf setup uses player-count plus three center cards and keeps dealt roles private.
+  const configureWerewolfRole = (roleId, count) => post("/api/admin/minigames/werewolf/role-count", adminToken, { roleId, count });
+  await configureWerewolfRole("village", 3);
+  await configureWerewolfRole("werewolf", 1);
+  await configureWerewolfRole("seer", 1);
+  await configureWerewolfRole("knight", 1);
+  let werewolfState = (await adminState()).payload.werewolf;
+  assert.equal(werewolfState.selectedRoleCount, 6);
+  assert.equal(werewolfState.requiredRoleCount, 6);
+  assert.equal(werewolfState.centerCardCount, 3);
+  assert.equal(werewolfState.roleList.length, 15);
+  await post("/api/admin/minigames/werewolf/start", adminToken);
+  werewolfState = (await adminState()).payload.werewolf;
+  assert.equal(werewolfState.roleAssignments.length, 3);
+  assert.equal(werewolfState.centerCards, null);
+  const privateWerewolfState = (await playerState(0)).payload.werewolf;
+  assert.ok(privateWerewolfState.you.roleName);
+  assert.equal(privateWerewolfState.roleAssignments, undefined);
+  assert.equal(privateWerewolfState.centerCards, undefined);
+  await post("/api/admin/minigames/werewolf/reset", adminToken);
+  assert.equal((await adminState()).payload.werewolf.status, "setup");
+
   // Main wrong answer: deduct points, keep the answer hidden, and allow another player to buzz.
   await select("songs-40");
   await buzz(0);
@@ -200,6 +266,8 @@ test("Jeopardy bonus flow, judging, answer privacy, buzz lock, and reset work en
   const afterReset = (await adminState()).payload;
   assert.equal(afterReset.jeopardyIntermission, false);
   assert.equal(afterReset.gamePhase, 1);
+  assert.equal(afterReset.mindGame.round, 0);
+  assert.equal(afterReset.mindGame.usedNumberCount, 0);
   assert.equal(afterReset.participants.length, 3);
   assert.equal(afterReset.participants.find((participant) => participant.id === participantIds[2]).isJeopardyHost, true);
   const resetPlayerStates = await Promise.all(participants.map((_, index) => playerState(index)));

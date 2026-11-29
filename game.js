@@ -1,5 +1,7 @@
 const { randomInt, randomUUID } = require("node:crypto");
 const { createJeopardyState } = require("./jeopardy");
+const { createMindGame } = require("./mind");
+const { createWerewolfGame } = require("./werewolf");
 
 const STARTING_BALANCE = 1000;
 const MINIMUM_BID = 50;
@@ -23,6 +25,8 @@ function createGame(adminCredential) {
     phase: 1,
     jeopardyIntermission: false,
     jeopardy: createJeopardyState([]),
+    mindGame: createMindGame(),
+    werewolf: createWerewolfGame(),
   };
 }
 
@@ -155,6 +159,9 @@ function hasValidCompletion(
 }
 
 function addParticipant(game, details) {
+  if (game.mindGame?.status === "active") {
+    throw new GameError("Finish the current mini-game round before changing participants.");
+  }
   if (!details || typeof details !== "object" || Array.isArray(details)) {
     throw new GameError("Participant details must be provided as an object.");
   }
@@ -230,6 +237,9 @@ function updateParticipantProfile(game, participantId, details) {
 }
 
 function removeParticipant(game, participantId) {
+  if (game.mindGame?.status === "active") {
+    throw new GameError("Finish the current mini-game round before changing participants.");
+  }
   if (game.auctions.length > 0) {
     throw new GameError("Participants can only be removed before the first auction.");
   }
@@ -758,6 +768,8 @@ function resetGame(game) {
     game.participants.map((participant) => participant.id),
     game.participants.find((participant) => participant.isJeopardyHost)?.id || null,
   );
+  game.mindGame = createMindGame();
+  game.werewolf = createWerewolfGame();
   return result;
 }
 
