@@ -2,11 +2,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const os = require("node:os");
-const {
-  randomBytes,
-  scryptSync,
-  timingSafeEqual,
-} = require("node:crypto");
+const { spawn } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
 const {
   GameError,
   ROUND_TWO_NO_BID_TIMEOUT_MS,
@@ -36,6 +33,7 @@ const {
 const { JEOPARDY_CATEGORIES, JEOPARDY_QUESTIONS, createJeopardyState } = require("./jeopardy");
 const { canStartMindRound, createMindGame, playMindCard, startMindRound, useMindShuriken } = require("./mind");
 const {
+  DISCUSSION_DURATION_MS,
   advanceNightStep,
   createWerewolfGame,
   resolveDayVote,
@@ -48,39 +46,31 @@ const {
 } = require("./werewolf");
 
 const PORT = Number.parseInt(process.env.PORT || "3000", 10);
-const DATA_DIRECTORY = process.env.DATA_DIR || path.join(__dirname, "data");
+const APP_DIRECTORY = process.pkg ? path.dirname(process.execPath) : __dirname;
+const DATA_DIRECTORY = process.env.DATA_DIR || path.join(APP_DIRECTORY, "data");
 const GAME_FILE = path.join(DATA_DIRECTORY, "game.json");
-const ADMIN_CODE_FILE = path.join(DATA_DIRECTORY, "admin-code.txt");
+const STARTUP_LOG = path.join(APP_DIRECTORY, "startup.log");
 const PUBLIC_DIRECTORY = path.join(__dirname, "public");
 const sessions = new Map();
 let game;
 let auctioneerAutoAwardTimer = null;
+let werewolfDiscussionTimer = null;
 
-function makeCredential(code) {
-  const salt = randomBytes(16);
-  return {
-    salt: salt.toString("hex"),
-    hash: scryptSync(normalizeAccessCode(code), salt, 32).toString("hex"),
-  };
+function writeStartupLog(message) {
+  try {
+    fs.appendFileSync(STARTUP_LOG, `${new Date().toISOString()} ${message}\n`, "utf8");
+  } catch {
+    // Startup diagnostics must not prevent the server from starting.
+  }
 }
 
-function normalizeAccessCode(code) {
-  return typeof code === "string" ? code.trim().toUpperCase() : "";
-}
-
-function matchesCredential(code, credential) {
-  const normalizedCode = normalizeAccessCode(code);
-  if (!normalizedCode || !credential) return false;
-  const salt = Buffer.from(credential.salt, "hex");
-  const expected = Buffer.from(credential.hash, "hex");
-  if (salt.length !== 16 || expected.length !== 32) return false;
-  const actual = scryptSync(normalizedCode, salt, 32);
-  return timingSafeEqual(actual, expected);
-}
-
-function newAccessCode() {
-  return randomBytes(5).toString("hex").toUpperCase();
-}
+process.on("uncaughtException", (error) => {
+  writeStartupLog(`Uncaught exception: ${error?.stack || error}`);
+  process.exit(1);
+});
+process.on("unhandledRejection", (reason) => {
+  writeStartupLog(`Unhandled rejection: ${reason?.stack || reason}`);
+});
 
 function saveGame(candidate) {
   fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
@@ -91,19 +81,11 @@ function saveGame(candidate) {
   fs.renameSync(temporaryFile, GAME_FILE);
 }
 
-function saveAdminCode(code) {
-  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
-  const temporaryFile = `${ADMIN_CODE_FILE}.tmp`;
-  fs.writeFileSync(temporaryFile, `${code}\n`, { mode: 0o600 });
-  fs.renameSync(temporaryFile, ADMIN_CODE_FILE);
-}
-
 function loadGame() {
   if (fs.existsSync(GAME_FILE)) {
     const parsed = JSON.parse(fs.readFileSync(GAME_FILE, "utf8"));
     if (
       parsed.version !== 1 ||
-      !parsed.adminCredential ||
       !Array.isArray(parsed.participants) ||
       !Array.isArray(parsed.auctions)
     ) {
@@ -114,20 +96,10 @@ function loadGame() {
       throw new Error(`Game data in ${GAME_FILE} has an unsupported phase.`);
     }
 
-    let adminCode;
-    if (fs.existsSync(ADMIN_CODE_FILE)) {
-      adminCode = fs.readFileSync(ADMIN_CODE_FILE, "utf8").trim();
-      if (!adminCode || !matchesCredential(adminCode, parsed.adminCredential)) {
-        throw new Error(
-          `The admin code in ${ADMIN_CODE_FILE} does not match the saved game. Restore the matching code file or remove it to generate a replacement on startup.`,
-        );
-      }
-    } else {
-      adminCode = normalizeAccessCode(process.env.ADMIN_CODE) || newAccessCode();
-      parsed.adminCredential = makeCredential(adminCode);
+    // Older saved games contain an admin credential. It is no longer used.
+    if (Object.hasOwn(parsed, "adminCredential")) {
+      delete parsed.adminCredential;
       saveGame(parsed);
-      saveAdminCode(adminCode);
-      console.log("The saved game had no recoverable admin code; a replacement was generated.");
     }
 
     if (parsed.phase === undefined) {
@@ -205,17 +177,11 @@ function loadGame() {
       saveGame(parsed);
     }
 
-    console.log(`Admin access code: ${adminCode}`);
-    console.log(`The code is also saved locally in ${ADMIN_CODE_FILE}.`);
     return parsed;
   }
 
-  const adminCode = normalizeAccessCode(process.env.ADMIN_CODE) || newAccessCode();
-  const initialGame = createGame(makeCredential(adminCode));
+  const initialGame = createGame();
   saveGame(initialGame);
-  saveAdminCode(adminCode);
-  console.log(`Admin access code: ${adminCode}`);
-  console.log(`The code is also saved locally in ${ADMIN_CODE_FILE}.`);
   return initialGame;
 }
 
@@ -226,6 +192,80 @@ function jsonResponse(response, statusCode, payload) {
     "X-Content-Type-Options": "nosniff",
   });
   response.end(JSON.stringify(payload));
+}
+
+function audioResponse(response, audio) {
+  response.writeHead(200, {
+    "Content-Type": "audio/wav",
+    "Content-Length": audio.length,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  response.end(audio);
+}
+
+function pcmWaveFile(chunks) {
+  const pcm = Buffer.concat(chunks);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(24_000, 24);
+  header.writeUInt32LE(48_000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+async function generateWerewolfNarration(text, style) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new GameError("Gemini narration needs GEMINI_API_KEY set on the host computer.", 503);
+  }
+  const delivery = style === "dramatic"
+    ? "Read this Werewolf game narration in a deep, gravelly voice with cinematic suspense, deliberate pacing, and dramatic emphasis. Pause before reveals. Stay clear and never shout."
+    : style === "mixed"
+      ? "Read the night outcome first in a deep, gravelly voice with cinematic suspense and a brief pause before revealing names. When you reach the morning discussion instructions, shift to a calm, clear, steady delivery. Do not shout."
+      : "Read this Werewolf role prompt in a deep, gravelly voice with a calm, warm, composed, steady pace. Clearly announce each instruction without sounding urgent.";
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 60_000);
+  try {
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `${delivery}\n\nRead exactly this text and do not add details or change names:\n${text}` }] }],
+        generationConfig: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: { prebuiltVoiceConfig: { voiceName: "Algenib" } },
+          },
+        },
+      }),
+      signal: controller.signal,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.error?.message || `Gemini TTS returned HTTP ${response.status}.`);
+    }
+    const audioData = payload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData?.data;
+    if (!audioData) {
+      const reason = payload.candidates?.[0]?.finishReason;
+      throw new Error(reason ? `Gemini TTS returned no audio (${reason}).` : "Gemini TTS returned no audio.");
+    }
+    return pcmWaveFile([Buffer.from(audioData, "base64")]);
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function readJson(request) {
@@ -267,6 +307,7 @@ function updateGame(operation) {
   saveGame(candidate);
   game = candidate;
   scheduleAuctioneerAutoAward();
+  scheduleWerewolfDiscussionTimer();
   return result;
 }
 
@@ -316,7 +357,40 @@ function scheduleAuctioneerAutoAward() {
   }, delay);
 }
 
+function scheduleWerewolfDiscussionTimer() {
+  if (werewolfDiscussionTimer) {
+    clearTimeout(werewolfDiscussionTimer);
+    werewolfDiscussionTimer = null;
+  }
+  const werewolf = game?.werewolf;
+  if (werewolf?.status !== "day" || !werewolf.discussionEndsAt) return;
+  const endsAt = Date.parse(werewolf.discussionEndsAt);
+  if (!Number.isFinite(endsAt)) {
+    console.error("Cannot schedule Werewolf discussion end: invalid deadline.");
+    return;
+  }
+  const expectedDeadline = werewolf.discussionEndsAt;
+  const delay = Math.max(0, endsAt - Date.now() + 100);
+  werewolfDiscussionTimer = setTimeout(() => {
+    werewolfDiscussionTimer = null;
+    if (game?.werewolf?.status !== "day" || game.werewolf.discussionEndsAt !== expectedDeadline) return;
+    try {
+      updateGame((candidate) => resolveDayVote(candidate.werewolf, candidate.participants));
+    } catch (error) {
+      console.error("Could not resolve the Werewolf discussion automatically.", error);
+    }
+  }, delay);
+}
+
 function getSession(request, requiredRole) {
+  if (requiredRole === "admin") {
+    const remoteAddress = request.socket.remoteAddress || "";
+    const isLocalRequest = remoteAddress === "::1" || remoteAddress === "127.0.0.1" || remoteAddress.startsWith("::ffff:127.");
+    if (!isLocalRequest) {
+      throw new GameError("Host controls are only available on the computer running the app.", 403);
+    }
+    return { role: "admin" };
+  }
   const authorization = request.headers.authorization || "";
   const token = authorization.startsWith("Bearer ")
     ? authorization.slice(7)
@@ -591,6 +665,7 @@ function adminState() {
   ).length;
   return {
     participants,
+    aiVoiceConfigured: Boolean(process.env.GEMINI_API_KEY),
     joinAddresses: getJoinAddresses(),
     wheelCandidates: getNextGiftCandidates(game).map((giftId) => {
       const owner = game.participants.find(
@@ -733,7 +808,10 @@ function playerState(session) {
       : {},
     availableParticipants: game.auctions.length === 0
       ? game.participants
-        .filter((entry) => entry.id !== participant.id)
+        .filter((entry) => entry.id !== participant.id && (
+          entry.id === participant.drawnParticipantId ||
+          !game.participants.some((other) => other.id !== participant.id && other.drawnParticipantId === entry.id)
+        ))
         .map((entry) => ({ id: entry.id, name: entry.name }))
       : [],
     canEditProfile: game.auctions.length === 0,
@@ -786,18 +864,6 @@ function createSession(role, participantId = null) {
 
 async function handleApi(request, response, url) {
   const { pathname } = url;
-  if (request.method === "POST" && pathname === "/api/login/admin") {
-    const body = await readJson(request);
-    if (!matchesCredential(body.code, game.adminCredential)) {
-      throw new GameError("The admin access code is not correct.", 401);
-    }
-    jsonResponse(response, 200, {
-      token: createSession("admin"),
-      role: "admin",
-    });
-    return;
-  }
-
   if (request.method === "POST" && pathname === "/api/login/participant") {
     const body = await readJson(request);
     const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -847,6 +913,32 @@ async function handleApi(request, response, url) {
     jsonResponse(response, 200, { mindGame: mindGameSnapshot() });
     return;
   }
+  if (pathname === "/api/admin/minigames/werewolf/discussion/start" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      if (candidate.werewolf.status !== "day") throw new GameError("The discussion is not ready to start.");
+      if (!candidate.werewolf.discussionEndsAt) {
+        candidate.werewolf.discussionEndsAt = new Date(Date.now() + DISCUSSION_DURATION_MS).toISOString();
+      }
+      return { discussionEndsAt: candidate.werewolf.discussionEndsAt };
+    });
+    jsonResponse(response, 200, result);
+    return;
+  }
+  if (pathname === "/api/admin/minigames/werewolf/narrate" && request.method === "POST") {
+    getSession(request, "admin");
+    const body = await readJson(request);
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text || text.length > 2_000) throw new GameError("Narration text must be between 1 and 2,000 characters.");
+    if (!["calm", "dramatic", "mixed"].includes(body.style)) throw new GameError("Choose a supported narration style.");
+    try {
+      audioResponse(response, await generateWerewolfNarration(text, body.style));
+    } catch (error) {
+      if (error instanceof GameError) throw error;
+      throw new GameError(`Gemini Algenib narration failed: ${error.message}`, 502);
+    }
+    return;
+  }
   if (pathname === "/api/admin/minigames/werewolf/role-count" && request.method === "POST") {
     getSession(request, "admin");
     const body = await readJson(request);
@@ -874,9 +966,12 @@ async function handleApi(request, response, url) {
   }
   if (pathname === "/api/admin/minigames/werewolf/advance-night" && request.method === "POST") {
     getSession(request, "admin");
+    const body = await readJson(request);
     const result = updateGame((candidate) => {
       try {
-        return advanceNightStep(candidate.werewolf, candidate.participants);
+        return advanceNightStep(candidate.werewolf, candidate.participants, {
+          allowIncomplete: body.automatic === true,
+        });
       } catch (error) {
         throw new GameError(error.message);
       }
@@ -1089,7 +1184,7 @@ async function handleApi(request, response, url) {
     const body = await readJson(request);
     const result = updateGame((candidate) => {
       try {
-        return submitDayVote(candidate.werewolf, session.participantId, body.targetId);
+        return submitDayVote(candidate.werewolf, candidate.participants, session.participantId, body.targetId);
       } catch (error) {
         throw new GameError(error.message);
       }
@@ -1279,10 +1374,26 @@ function handleRequest(request, response) {
   });
 }
 
+writeStartupLog(`Starting app (packaged=${Boolean(process.pkg)}, port=${PORT}, data=${DATA_DIRECTORY}).`);
 game = loadGame();
 scheduleAuctioneerAutoAward();
+scheduleWerewolfDiscussionTimer();
 const server = http.createServer(handleRequest);
+server.on("error", (error) => {
+  writeStartupLog(`HTTP server error: ${error?.stack || error}`);
+  process.exit(1);
+});
 server.listen(PORT, "0.0.0.0", () => {
+  writeStartupLog(`Listening on port ${PORT}.`);
   console.log(`Secret Santa Auction is running on http://localhost:${PORT}`);
   console.log("Friends on the same Wi-Fi can use this computer's local network address.");
+  if (process.pkg && process.platform === "win32") {
+    const browser = spawn(
+      "rundll32.exe",
+      ["url.dll,FileProtocolHandler", `http://localhost:${PORT}`],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    browser.on("error", (error) => writeStartupLog(`Could not open the browser: ${error.message}`));
+    browser.unref();
+  }
 });

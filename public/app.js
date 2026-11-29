@@ -2,7 +2,6 @@
 const sessionKey = "secret-santa-session";
 const refreshIntervalMs = 1000;
 let session = readSession();
-let loginMode = "participant";
 let latestNotice = null;
 let pollingTimer = null;
 let addParticipantFormOpen = null;
@@ -11,6 +10,23 @@ let wheelSpinning = false;
 let currentView = "auction";
 let selectedMiniGame = null;
 let lastAnimatedMindPlayId = null;
+let werewolfAutomationKey = null;
+let werewolfAdvanceTimer = null;
+let werewolfCountdownInterval = null;
+let werewolfSpeechWatchdog = null;
+let werewolfNarrationPending = false;
+let werewolfAdvanceAt = 0;
+let werewolfAdvancePending = false;
+let werewolfNarrationEnabled = true;
+let werewolfVoicePreference = localStorage.getItem("werewolf-voice-preference") || "";
+let werewolfAiVoiceAvailable = false;
+let werewolfAudioElement = null;
+let werewolfAudioCleanup = null;
+let werewolfNarrationController = null;
+let werewolfDiscussionEndKey = null;
+let werewolfDiscussionInterval = null;
+let werewolfDiscussionAnnouncementKey = null;
+let werewolfFinishAnnouncementKey = null;
 const expandedParticipantDetails = new Set();
 
 function readSession() {
@@ -205,6 +221,9 @@ async function api(path, options = {}) {
     headers: { ...headers, ...options.headers },
   });
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 403 && session?.role === "admin" && payload.error?.includes("Host controls")) {
+    signOut(false);
+  }
   if (!response.ok) {
     if (response.status === 401 && session) {
       signOut(false);
@@ -249,74 +268,45 @@ function signOut(sendRequest = true) {
 
 function renderLogin(error = "", values = {}) {
   stopPolling();
-  const participantFields = loginMode === "participant";
+  const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
   app.innerHTML = `
     <div class="login-layout">
       <section class="intro">
         <p class="eyebrow">A little holiday competition</p>
         <h1>Secret Santa<br>Auction</h1>
-        <p class="intro-copy">A cozy little gift auction for your favorite people. Participants can sign in with their name; admins use their access code.</p>
+        <p class="intro-copy">A cozy little gift auction for your favorite people. Join as a participant or open the host controls.</p>
       </section>
       <section class="card login-card">
-        <div class="mode-switch" aria-label="Choose sign-in type">
-          <button type="button" data-mode="participant" class="${participantFields ? "active" : ""}">Participant</button>
-          <button type="button" data-mode="admin" class="${participantFields ? "" : "active"}">Admin</button>
-        </div>
+        ${isLocalHost
+    ? `<button class="button secondary full" type="button" id="host-controls">Open host controls</button>`
+    : `<p class="notice">Host controls are available only on the computer running the app.</p>`}
         <form id="login-form">
-          ${participantFields ? `
-            <div class="field">
-              <label for="login-name">Your name</label>
-              <input id="login-name" name="name" autocomplete="username" maxlength="40" value="${escapeHtml(values.name || "")}" required>
-            </div>` : ""}
-          ${participantFields ? "" : `
-            <div class="field">
-              <label for="login-code">Admin access code</label>
-              <div class="code-input">
-                <input id="login-code" name="code" type="password" autocomplete="current-password" autocapitalize="characters" spellcheck="false" value="${escapeHtml(values.code || "")}" required>
-                <button class="button secondary small" type="button" id="toggle-code-visibility" aria-pressed="false">Show</button>
-              </div>
-            </div>`}
-          <button class="button full" type="submit">Sign in</button>
+          <div class="field">
+            <label for="login-name">Your name</label>
+            <input id="login-name" name="name" autocomplete="username" maxlength="40" value="${escapeHtml(values.name || "")}" required>
+          </div>
+          <button class="button full" type="submit">Join as participant</button>
           ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
-          ${participantFields ? "" : `<p class="subtle">The admin code is printed in the server terminal the first time the app starts.</p>`}
         </form>
       </section>
     </div>`;
 
-  app.querySelectorAll("[data-mode]").forEach((button) => {
-    button.addEventListener("click", () => {
-      loginMode = button.dataset.mode;
-      renderLogin();
-    });
-  });
-  app.querySelector("#toggle-code-visibility")?.addEventListener("click", (event) => {
-    const input = app.querySelector("#login-code");
-    const isVisible = input.type === "text";
-    input.type = isVisible ? "password" : "text";
-    event.currentTarget.textContent = isVisible ? "Show" : "Hide";
-    event.currentTarget.setAttribute("aria-pressed", String(!isVisible));
+  app.querySelector("#host-controls")?.addEventListener("click", async () => {
+    setSession({ role: "admin" });
+    await loadDashboard();
   });
   app.querySelector("#login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const endpoint = participantFields
-      ? "/api/login/participant"
-      : "/api/login/admin";
     try {
-      const result = await api(endpoint, {
+      const result = await api("/api/login/participant", {
         method: "POST",
-        body: JSON.stringify({
-          name: form.get("name"),
-          ...(participantFields ? {} : { code: form.get("code") }),
-        }),
+        body: JSON.stringify({ name: form.get("name") }),
       });
       setSession({ token: result.token, role: result.role });
       await loadDashboard();
     } catch (loginError) {
-      renderLogin(loginError.message, {
-        name: form.get("name"),
-        code: form.get("code"),
-      });
+      renderLogin(loginError.message, { name: form.get("name") });
     }
   });
 }
@@ -513,6 +503,7 @@ function renderAdmin(state) {
     updateAdminReadiness(state);
     return;
   }
+  if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest("#werewolf-voice-select")) return;
   if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-role-count")) return;
   const notice = noticeHtml();
   if (currentView === "minigames") {
@@ -523,7 +514,7 @@ function renderAdmin(state) {
       return;
     }
     if (selectedMiniGame === "werewolf") {
-      app.innerHTML = `${topbar("Admin")}${notice}${renderWerewolfAdmin(state.werewolf, state.participants)}`;
+      app.innerHTML = `${topbar("Admin")}${notice}${renderWerewolfAdmin(state.werewolf, state.participants, state.aiVoiceConfigured)}`;
       wireSignOut();
       wireMiniGameNavigation();
       wireWerewolfActions(true, state.werewolf);
@@ -726,7 +717,7 @@ function renderWerewolfNightAction(werewolf) {
   const you = werewolf.you;
   if (!you?.prompt) return you?.stepMessage ? `<p class="notice">${escapeHtml(you.stepMessage)}</p>` : "";
   const privateMessage = you.stepMessage ? `<p class="notice">${escapeHtml(you.stepMessage)}</p>` : "";
-  if (you.actionSubmitted) return `${privateMessage}<p class="success">Your ${escapeHtml(you.prompt.type)} action is submitted. Wait for the moderator.</p>`;
+  if (you.actionSubmitted) return `${privateMessage}<p class="success">Your ${escapeHtml(you.prompt.type)} action is submitted. The role advances when the 5 second window ends.</p>`;
   const prompt = you.prompt;
   let fields = "";
   if (prompt.type === "swap-two") {
@@ -748,16 +739,316 @@ function renderWerewolfPublicLog(werewolf) {
   return `<section class="werewolf-log"><h3>Public announcements</h3>${werewolf.publicLog?.length ? `<ul>${werewolf.publicLog.map((entry) => `<li>${escapeHtml(entry)}</li>`).join("")}</ul>` : `<p class="muted">Game announcements will appear here.</p>`}</section>`;
 }
 
-function renderWerewolfAdmin(werewolf, participants) {
+const werewolfNarrationLines = {
+  doppelganger: "Doppelganger, wake up and choose a player whose role you will copy. You have five seconds to act after this narration.",
+  knight: "Knight, wake up and choose one player to protect tonight. You have five seconds to act after this narration.",
+  werewolf: "Werewolves, wake up, recognize each other, and choose a player to attack. You have five seconds to act after this narration.",
+  henchman: "Henchman, wake up and learn who the Werewolves are. Then close your eyes.",
+  vampire: "Vampire, wake up and choose a player to bite or kill. You have five seconds to act after this narration.",
+  seer: "Seer, wake up and inspect one player's card or one center card. You have five seconds to act after this narration.",
+  mason: "Masons, wake up and recognize each other. Then close your eyes.",
+  couple: "Couple, wake up and recognize your partner. Then close your eyes.",
+  troublemaker: "Troublemaker, wake up and choose two other players to swap. You have five seconds to act after this narration.",
+  robber: "Robber, wake up, choose a player, and exchange roles. You have five seconds to act after this narration.",
+};
+
+function getWerewolfVoices() {
+  return window.speechSynthesis?.getVoices().filter((voice) => /^en(-|_)/i.test(voice.lang)) || [];
+}
+
+function werewolfVoiceKey(voice) {
+  return `${voice.name}::${voice.lang}`;
+}
+
+function renderWerewolfVoicePicker(aiVoiceConfigured) {
+  const aiStatus = aiVoiceConfigured
+    ? `<p class="success">Gemini AI narrator · Algenib</p>`
+    : `<p class="notice">Gemini Algenib is not configured. Set GEMINI_API_KEY on the host to enable it; the host browser voice will be used meanwhile.</p>`;
+  if (!window.speechSynthesis) return `${aiStatus}<p class="subtle">Speech voices are unavailable in this browser.</p>`;
+  const voices = getWerewolfVoices();
+  return `${aiStatus}<label class="field werewolf-voice-picker" for="werewolf-voice-select">Fallback browser voice<select id="werewolf-voice-select"><option value="">Default voice</option>${voices.map((voice) => {
+    const key = werewolfVoiceKey(voice);
+    return `<option value="${escapeHtml(key)}" ${werewolfVoicePreference === key ? "selected" : ""}>${escapeHtml(voice.name)} · ${escapeHtml(voice.lang)}${voice.default ? " · default" : ""}</option>`;
+  }).join("")}</select></label>`;
+}
+
+function stopWerewolfAudio() {
+  werewolfNarrationController?.abort();
+  werewolfNarrationController = null;
+  if (werewolfAudioElement) {
+    werewolfAudioElement.pause();
+    werewolfAudioElement.currentTime = 0;
+    werewolfAudioElement = null;
+  }
+  werewolfAudioCleanup?.();
+  werewolfAudioCleanup = null;
+}
+
+async function playGeminiAlgenib(text, style) {
+  const controller = new AbortController();
+  werewolfNarrationController = controller;
+  const timeout = setTimeout(() => controller.abort(), 65_000);
+  try {
+    const response = await fetch("/api/admin/minigames/werewolf/narrate", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+      },
+      body: JSON.stringify({ text, style }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || "Gemini narration is unavailable.");
+    }
+    const audioUrl = URL.createObjectURL(await response.blob());
+    try {
+      await new Promise((resolve, reject) => {
+        const audio = new Audio(audioUrl);
+        werewolfAudioElement = audio;
+        const finish = (error) => {
+          URL.revokeObjectURL(audioUrl);
+          if (werewolfAudioElement === audio) werewolfAudioElement = null;
+          werewolfAudioCleanup = null;
+          if (error) reject(error);
+          else resolve();
+        };
+        werewolfAudioCleanup = () => finish();
+        audio.onended = () => finish();
+        audio.onerror = () => finish(new Error("The browser could not play the Algenib narration."));
+        audio.play().catch(finish);
+      });
+    } finally {
+      URL.revokeObjectURL(audioUrl);
+    }
+  } finally {
+    clearTimeout(timeout);
+    if (werewolfNarrationController === controller) werewolfNarrationController = null;
+  }
+}
+
+function speakLocalWerewolfLine(text, style) {
+  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return Promise.resolve();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.rate = style === "dramatic" ? 0.82 : 0.92;
+  utterance.pitch = style === "dramatic" ? 0.82 : 1;
+  const voices = getWerewolfVoices();
+  const selectedVoice = voices.find((voice) => werewolfVoiceKey(voice) === werewolfVoicePreference) || voices.find((voice) => voice.default) || voices[0];
+  if (selectedVoice) utterance.voice = selectedVoice;
+  return new Promise((resolve) => {
+    utterance.onend = resolve;
+    utterance.onerror = resolve;
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+async function speakWerewolfLine(text, style = "calm") {
+  if (!werewolfNarrationEnabled) return;
+  if (werewolfAiVoiceAvailable) {
+    try {
+      await playGeminiAlgenib(text, style);
+      return;
+    } catch (error) {
+      if (!werewolfNarrationEnabled) return;
+      latestNotice = { message: `Gemini narration failed; using the browser voice. ${error.message}`, kind: "notice" };
+    }
+  }
+  if (werewolfNarrationEnabled) await speakLocalWerewolfLine(text, style);
+}
+
+function werewolfDiscussionTimeText(endsAt) {
+  if (!endsAt) return "00:00";
+  const seconds = Math.max(0, Math.ceil((Date.parse(endsAt || "") - Date.now()) / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function wireWerewolfDiscussionCountdown(werewolf, isHost) {
+  if (!isHost) {
+    if (werewolfDiscussionInterval) clearInterval(werewolfDiscussionInterval);
+    werewolfDiscussionInterval = null;
+    return;
+  }
+  if (werewolf.status === "finished") {
+    if (werewolfDiscussionInterval) clearInterval(werewolfDiscussionInterval);
+    werewolfDiscussionInterval = null;
+    werewolfDiscussionEndKey = null;
+    werewolfDiscussionAnnouncementKey = null;
+    const finishKey = `${werewolf.night}:${werewolf.winner}:${werewolf.deaths?.map((death) => death.participantId).join(",") || "won"}`;
+    if (werewolfFinishAnnouncementKey !== finishKey) {
+      werewolfFinishAnnouncementKey = finishKey;
+      const ending = [
+        werewolf.hunterNarration,
+        werewolf.nightFinishedGame ? werewolf.nightNarration : "",
+        werewolf.winNarration,
+      ].filter(Boolean).join(" ") || werewolf.outcome || `${werewolf.winner} wins.`;
+      speakWerewolfLine(ending, "dramatic");
+    }
+    return;
+  }
+  if (werewolf.status === "setup") werewolfFinishAnnouncementKey = null;
+  if (werewolf.status !== "day") {
+    if (werewolfDiscussionInterval) clearInterval(werewolfDiscussionInterval);
+    werewolfDiscussionInterval = null;
+    werewolfDiscussionEndKey = null;
+    werewolfDiscussionAnnouncementKey = null;
+    return;
+  }
+  const endKey = `${werewolf.night}:${werewolf.discussionEndsAt || "pending"}`;
+  if (werewolfDiscussionEndKey !== endKey) {
+    if (werewolfDiscussionInterval) clearInterval(werewolfDiscussionInterval);
+    werewolfDiscussionEndKey = endKey;
+    werewolfDiscussionInterval = setInterval(() => {
+      const label = document.querySelector("#werewolf-discussion-countdown");
+      if (label) label.textContent = werewolf.discussionEndsAt
+        ? `Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}`
+        : "Narrating the night’s outcome…";
+    }, 250);
+  }
+
+  const announcementKey = String(werewolf.night);
+  if (werewolfDiscussionAnnouncementKey !== announcementKey) {
+    werewolfDiscussionAnnouncementKey = announcementKey;
+    const outcome = werewolf.nightNarration || werewolf.publicLog?.at(-1) || `Night ${werewolf.night}: the night is over.`;
+    speakWerewolfLine(
+      `${outcome} Morning has come. You have two minutes to discuss and vote. If anyone has not voted when time runs out, the vote will be skipped.`,
+      "mixed",
+    ).then(async () => {
+      try {
+        await api("/api/admin/minigames/werewolf/discussion/start", { method: "POST", body: "{}" });
+        await loadDashboard();
+      } catch (error) {
+        werewolfDiscussionAnnouncementKey = null;
+        latestNotice = { message: error.message, kind: "error" };
+        await loadDashboard();
+      }
+    });
+  }
+  const label = document.querySelector("#werewolf-discussion-countdown");
+  if (label) label.textContent = werewolf.discussionEndsAt
+    ? `Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}`
+    : "Narrating the night’s outcome…";
+}
+
+function clearWerewolfAutomationTimers() {
+  if (werewolfAdvanceTimer) clearTimeout(werewolfAdvanceTimer);
+  if (werewolfCountdownInterval) clearInterval(werewolfCountdownInterval);
+  if (werewolfSpeechWatchdog) clearTimeout(werewolfSpeechWatchdog);
+  werewolfAdvanceTimer = null;
+  werewolfCountdownInterval = null;
+  werewolfSpeechWatchdog = null;
+  werewolfAdvanceAt = 0;
+}
+
+function updateWerewolfCountdown() {
+  const label = document.querySelector("#werewolf-countdown");
+  if (!label) return;
+  if (werewolfAdvancePending) {
+    label.textContent = "The turn is ending…";
+  } else if (werewolfAdvanceAt) {
+    const seconds = Math.max(0, Math.ceil((werewolfAdvanceAt - Date.now()) / 1000));
+    label.textContent = seconds ? `Narration finished. Advancing in ${seconds}…` : "Advancing to the next role…";
+  } else {
+    label.textContent = "Playing the role narration…";
+  }
+}
+
+function startWerewolfActionWindow(stepKey) {
+  if (werewolfAutomationKey !== stepKey || werewolfAdvancePending) return;
+  if (werewolfAdvanceAt || werewolfAdvanceTimer) return;
+  clearWerewolfAutomationTimers();
+  werewolfNarrationPending = false;
+  werewolfAdvanceAt = Date.now() + 5_000;
+  updateWerewolfCountdown();
+  werewolfCountdownInterval = setInterval(updateWerewolfCountdown, 250);
+  werewolfAdvanceTimer = setTimeout(async () => {
+    if (werewolfAutomationKey !== stepKey || werewolfAdvancePending) return;
+    werewolfAdvancePending = true;
+    updateWerewolfCountdown();
+    try {
+      await api("/api/admin/minigames/werewolf/advance-night", {
+        method: "POST",
+        body: JSON.stringify({ automatic: true }),
+      });
+      await loadDashboard();
+    } catch (error) {
+      werewolfAdvancePending = false;
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  }, 5_000);
+}
+
+function startWerewolfNarration(step) {
+  const stepKey = `${step.night}:${step.role}`;
+  if (werewolfAutomationKey !== stepKey) {
+    clearWerewolfAutomationTimers();
+    stopWerewolfAudio();
+    window.speechSynthesis?.cancel();
+    werewolfAutomationKey = stepKey;
+    werewolfAdvancePending = false;
+    werewolfNarrationPending = false;
+  }
+  if (werewolfAdvanceAt || werewolfAdvancePending || werewolfAdvanceTimer || werewolfNarrationPending) {
+    updateWerewolfCountdown();
+    return;
+  }
+  if (!werewolfNarrationEnabled) {
+    startWerewolfActionWindow(stepKey);
+    return;
+  }
+  werewolfNarrationPending = true;
+  const narration = `Everyone, keep your eyes closed. ${werewolfNarrationLines[step.role] || `${step.name}, wake up and take your turn.`} Everyone, close your eyes again.`;
+  werewolfSpeechWatchdog = setTimeout(() => startWerewolfActionWindow(stepKey), 40_000);
+  speakWerewolfLine(narration, "calm")
+    .then(() => startWerewolfActionWindow(stepKey))
+    .catch((error) => {
+      latestNotice = { message: error.message, kind: "error" };
+      startWerewolfActionWindow(stepKey);
+    });
+  updateWerewolfCountdown();
+}
+
+function wireWerewolfAutomation(werewolf) {
+  const toggle = document.querySelector("#werewolf-voice-toggle");
+  if (toggle) toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  toggle?.addEventListener("click", () => {
+    werewolfNarrationEnabled = !werewolfNarrationEnabled;
+    if (!werewolfNarrationEnabled) {
+      stopWerewolfAudio();
+      window.speechSynthesis?.cancel();
+      const step = werewolf.step;
+      if (step) startWerewolfActionWindow(`${step.night}:${step.role}`);
+    }
+    if (toggle.isConnected) toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  });
+
+  if (werewolf.status !== "night") {
+    clearWerewolfAutomationTimers();
+    if (werewolfAutomationKey) {
+      stopWerewolfAudio();
+      window.speechSynthesis?.cancel();
+    }
+    werewolfAutomationKey = null;
+    werewolfAdvancePending = false;
+    werewolfNarrationPending = false;
+    return;
+  }
+  if (werewolf.step) startWerewolfNarration(werewolf.step);
+  else updateWerewolfCountdown();
+}
+
+function renderWerewolfAdmin(werewolf, participants, aiVoiceConfigured = false) {
+  werewolfAiVoiceAvailable = aiVoiceConfigured;
   let body = "";
   if (werewolf.status === "setup") {
     body = renderWerewolfSetup(werewolf, participants);
   } else if (werewolf.status === "night") {
     const step = werewolf.step;
     const order = ["Doppelganger", "Knight", "Werewolf", "Henchman", "Vampire", "Seer", "Mason", "Couple", "Troublemaker", "Robber"];
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Moderator</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for: ${step.actors.map(escapeHtml).join(", ")}.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><button class="button full" id="werewolf-advance" type="button" ${werewolf.canAdvance ? "" : "disabled"}>${step ? "Advance to next night role" : "Resolve night"}</button><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Moderator role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Automatic narration</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for: ${step.actors.map(escapeHtml).join(", ")}.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><p class="notice" id="werewolf-countdown" role="status" aria-live="polite">Starting narration…</p><p class="subtle">Each role gets a 5 second action window after its spoken prompt. The game advances automatically; actions not submitted in time are skipped. Keep this host page open during Werewolf.</p><button class="button secondary small" id="werewolf-voice-toggle" type="button">Mute voice narration</button>${renderWerewolfVoicePicker(aiVoiceConfigured)}<ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "day") {
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice.</p><div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div><button class="button full" id="werewolf-close-vote" type="button" ${werewolf.votesSubmitted === werewolf.votesRequired ? "" : "disabled"}>Close vote and reveal result</button>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Moderator role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice. If anyone is still missing a vote when time expires, the vote is skipped.</p><p class="notice" id="werewolf-discussion-countdown" role="status">Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}</p>${renderWerewolfVoicePicker(aiVoiceConfigured)}<div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "hunter") {
     body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>Waiting for the Hunter</h2><p class="muted">The voted-out Hunter chooses one living player on their own screen.</p>${renderWerewolfPublicLog(werewolf)}</section></main>`;
   } else if (werewolf.status === "finished") {
@@ -775,11 +1066,11 @@ function renderWerewolfPlayer(werewolf, participant) {
   const you = werewolf.you;
   let body = "";
   if (werewolf.status === "setup") {
-    body = `<section class="card werewolf-card"><p class="eyebrow">Werewolf · Waiting</p><h2>Wait for the moderator</h2><p class="muted">The moderator is choosing the roles and setting aside three face-down center cards.</p></section>`;
+    body = `<section class="card werewolf-card"><p class="eyebrow">Werewolf · Waiting</p><h2>Wait for the host</h2><p class="muted">The host is choosing the roles and setting aside three face-down center cards.</p></section>`;
   } else if (werewolf.status === "night") {
     body = `<section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night}${werewolf.step ? ` · ${escapeHtml(werewolf.step.name)} wakes` : ""}</p><h2>${you.alive ? `Your card: ${escapeHtml(you.roleName)}` : "You are out"}</h2>${renderWerewolfBiteStatus(you)}${you.alive ? `<p class="muted">${you.stepRole ? `You are acting as ${escapeHtml(werewolf.roleList.find((role) => role.id === you.stepRole)?.name || you.stepRole)}.` : "Keep your role secret and wait for your turn."}</p>${renderWerewolfNightAction(werewolf)}` : `<p class="muted">Watch the rest of the game.</p>`}${renderWerewolfPrivateInfo(you.privateInfo)}</section>`;
   } else if (werewolf.status === "day") {
-    body = `<section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion</p><h2>${you.alive ? "Discuss and vote" : "You are out"}</h2>${renderWerewolfBiteStatus(you)}${you.alive && you.canVote ? you.hasVoted ? `<p class="success">Your vote is recorded. Wait for the moderator to close voting.</p>` : `<form class="werewolf-form" id="werewolf-vote-form">${renderWerewolfRoleSelect("targetId", "Vote for a player", you.voteOptions)}<button class="button full" type="submit">Cast vote</button></form>` : `<p class="muted">You cannot vote this day.</p>`}${renderWerewolfPublicLog(werewolf)}${renderWerewolfPrivateInfo(you.privateInfo)}</section>`;
+    body = `<section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion</p><h2>${you.alive ? "Discuss and vote" : "You are out"}</h2>${renderWerewolfBiteStatus(you)}<p class="notice">${werewolf.votesRequired - werewolf.votesSubmitted} votes remain · ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)} left. If not everyone votes in time, the vote is skipped.</p>${you.alive && you.canVote ? you.hasVoted ? `<p class="success">Your vote is recorded. The result appears when everyone has voted.</p>` : `<form class="werewolf-form" id="werewolf-vote-form">${renderWerewolfRoleSelect("targetId", "Vote for a player", [{ id: "__none__", name: "No one" }, ...you.voteOptions])}<button class="button full" type="submit">Cast vote</button></form>` : `<p class="muted">You cannot vote this day.</p>`}${renderWerewolfPublicLog(werewolf)}${renderWerewolfPrivateInfo(you.privateInfo)}</section>`;
   } else if (werewolf.status === "hunter") {
     body = `<section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>${you.canHunterShoot ? "Choose someone to take down" : "Waiting for the Hunter"}</h2>${you.canHunterShoot ? `<form class="werewolf-form" id="werewolf-hunter-form">${renderWerewolfRoleSelect("targetId", "Choose a living player", werewolf.targetOptions.filter((target) => target.id !== you.id))}<button class="button danger full" type="submit">Take them down</button></form>` : `<p class="muted">The voted-out Hunter is choosing a target.</p>`}${renderWerewolfPublicLog(werewolf)}</section>`;
   } else if (werewolf.status === "finished") {
@@ -803,6 +1094,12 @@ function renderWerewolfBiteStatus(you) {
 }
 
 function wireWerewolfActions(isAdmin, werewolf) {
+  if (isAdmin) wireWerewolfAutomation(werewolf);
+  wireWerewolfDiscussionCountdown(werewolf, isAdmin);
+  document.querySelector("#werewolf-voice-select")?.addEventListener("change", (event) => {
+    werewolfVoicePreference = event.currentTarget.value;
+    localStorage.setItem("werewolf-voice-preference", werewolfVoicePreference);
+  });
   const send = async (button, endpoint, body, successMessage = "") => {
     button.disabled = true;
     try {
@@ -1254,7 +1551,7 @@ function renderProfileForm(participant, availableParticipants) {
             ${options}
           </select>
         </div>
-        ${availableParticipants.length === 0 ? `<p class="notice">Ask the admin to add at least one other participant first.</p>` : ""}
+        ${availableParticipants.length === 0 ? `<p class="notice">Every other participant has already been drawn. Ask someone to review their choice.</p>` : ""}
         <button class="button" type="submit" ${availableParticipants.length === 0 ? "disabled" : ""}>Save my details</button>
       </form>
     </section>`;
@@ -1520,7 +1817,7 @@ async function loadDashboard(quiet = false) {
   }
 }
 
-if (session?.token) {
+if (session?.role === "admin" || session?.token) {
   startPolling();
   loadDashboard();
 } else {

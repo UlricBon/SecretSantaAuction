@@ -5,9 +5,19 @@
   "description": "A local-network Secret Santa gift auction",
   "scripts": {
     "start": "node server.js",
+    "build:exe": "node build-exe.js",
     "test": "node --test"
+  },
+  "bin": "server.js",
+  "pkg": {
+    "assets": [
+      "public/**/*"
+    ]
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.26.1"
   }
 }

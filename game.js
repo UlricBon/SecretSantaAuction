@@ -15,10 +15,9 @@ class GameError extends Error {
   }
 }
 
-function createGame(adminCredential) {
+function createGame() {
   return {
     version: 1,
-    adminCredential,
     participants: [],
     auctions: [],
     round: 0,
@@ -228,6 +227,11 @@ function updateParticipantProfile(game, participantId, details) {
   }
   if (drawnParticipant.id === participant.id) {
     throw new GameError("You cannot draw yourself.");
+  }
+  if (drawnParticipant.id !== participant.drawnParticipantId && game.participants.some(
+    (entry) => entry.id !== participant.id && entry.drawnParticipantId === drawnParticipant.id,
+  )) {
+    throw new GameError("That participant has already been drawn by someone else.");
   }
 
   participant.giftHint = giftHint;

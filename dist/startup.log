@@ -1,0 +1,9 @@
+2026-11-29T18:44:58.924Z Starting app (packaged=true, port=3000, data=C:\Users\Ulric\Downloads\Programming\Secret Santa Auction\dist\data).
+2026-11-29T18:44:58.947Z HTTP server error: Error: listen EADDRINUSE: address already in use 0.0.0.0:3000
+    at Server.setupListenHandle [as _listen2] (node:net:1941:16)
+    at listenInCluster (node:net:1998:12)
+    at node:net:2207:7
+    at processTicksAndRejections (node:internal/process/task_queues:89:21)
+    at process.runNextTicks [as _tickCallback] (node:internal/process/task_queues:68:3)
+    at Function.runMain (pkg/prelude/bootstrap.js:2071:13)
+    at node:internal/main/run_main_module:36:49
