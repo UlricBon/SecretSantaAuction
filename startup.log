@@ -4,3 +4,43 @@
     at listenInCluster (node:net:2437:12)
     at node:net:2666:7
     at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+2026-11-30T03:10:36.555Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-11-30T03:10:36.598Z Listening on port 3000.
+2026-11-30T03:16:56.334Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-11-30T03:16:56.378Z Listening on port 3000.
+2026-11-30T03:23:10.115Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-11-30T03:23:10.158Z Listening on port 3000.
+2026-11-30T03:43:04.815Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-11-30T03:43:04.835Z Listening on port 3000.
+2026-11-30T05:32:45.020Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-11-30T05:32:45.064Z Listening on port 3000.
+2026-12-12T03:27:14.715Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T03:27:14.782Z Listening on port 3000.
+2026-12-12T03:56:48.160Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T03:56:48.285Z Listening on port 3000.
+2026-12-12T05:00:01.806Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T05:00:01.833Z Listening on port 3000.
+2026-12-12T05:08:07.594Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T05:08:07.614Z Listening on port 3000.
+2026-12-12T06:18:57.151Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:18:57.295Z Listening on port 3000.
+2026-12-12T06:34:49.991Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:34:50.037Z Listening on port 3000.
+2026-12-12T06:38:33.713Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:38:33.732Z HTTP server error: Error: listen EADDRINUSE: address already in use 0.0.0.0:3000
+    at Server.setupListenHandle [as _listen2] (node:net:1940:16)
+    at listenInCluster (node:net:1997:12)
+    at node:net:2206:7
+    at process.processTicksAndRejections (node:internal/process/task_queues:89:21)
+2026-12-12T06:42:35.062Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:42:35.084Z Listening on port 3000.
+2026-12-12T06:50:39.522Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:50:39.543Z Listening on port 3000.
+2026-12-12T06:56:01.504Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T06:56:01.530Z Listening on port 3000.
+2026-12-12T07:16:11.050Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T07:16:11.102Z Listening on port 3000.
+2026-12-12T07:19:42.342Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-12T07:19:42.389Z Listening on port 3000.
+2026-12-13T08:41:40.767Z Starting app (packaged=false, port=3000, data=C:\Users\jsumi\Downloads\Work\Auction Secret Santa\SecretSantaAuction\data).
+2026-12-13T08:41:40.794Z Listening on port 3000.

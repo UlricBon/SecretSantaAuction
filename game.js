@@ -1,7 +1,8 @@
 const { randomInt, randomUUID } = require("node:crypto");
-const { createJeopardyState } = require("./jeopardy");
+const { createJeopardyState, createMiniJeopardyGame } = require("./jeopardy");
 const { createMindGame } = require("./mind");
 const { createWerewolfGame } = require("./werewolf");
+const { createLetterJamGame } = require("./letterjam");
 
 const STARTING_BALANCE = 1000;
 const MINIMUM_BID = 50;
@@ -24,8 +25,10 @@ function createGame() {
     phase: 1,
     jeopardyIntermission: false,
     jeopardy: createJeopardyState([]),
+    miniJeopardy: createMiniJeopardyGame(),
     mindGame: createMindGame(),
     werewolf: createWerewolfGame(),
+    letterJamGame: createLetterJamGame(),
   };
 }
 
@@ -197,6 +200,8 @@ function addParticipant(game, details) {
     nextPenalty: 100,
   };
   game.participants.push(participant);
+  if (game.jeopardy?.scores) game.jeopardy.scores[participant.id] = 0;
+  if (game.miniJeopardy?.scores) game.miniJeopardy.scores[participant.id] = 0;
   return participant;
 }
 
@@ -253,7 +258,10 @@ function removeParticipant(game, participantId) {
   if (participantIndex === -1) {
     throw new GameError("Participant not found.", 404);
   }
-  return game.participants.splice(participantIndex, 1)[0];
+  const [removed] = game.participants.splice(participantIndex, 1);
+  if (game.jeopardy?.scores) delete game.jeopardy.scores[removed.id];
+  if (game.miniJeopardy?.scores) delete game.miniJeopardy.scores[removed.id];
+  return removed;
 }
 
 function setJeopardyHost(game, participantId, isHost) {
@@ -264,6 +272,7 @@ function setJeopardyHost(game, participantId, isHost) {
   if (!participant) throw new GameError("Participant not found.", 404);
   if (typeof isHost !== "boolean") throw new GameError("Choose whether this participant is the Jeopardy host.");
   for (const entry of game.participants) entry.isJeopardyHost = isHost && entry.id === participantId;
+  if (game.miniJeopardy) game.miniJeopardy.hostParticipantId = isHost ? participantId : null;
   return participant;
 }
 
@@ -732,6 +741,10 @@ function startRoundTwo(game) {
     game.participants.map((participant) => participant.id),
     game.participants.find((participant) => participant.isJeopardyHost)?.id || null,
   );
+  game.miniJeopardy = createMiniJeopardyGame(
+    game.participants.map((participant) => participant.id),
+    game.participants.find((participant) => participant.isJeopardyHost)?.id || null,
+  );
 }
 
 function isGameComplete(game) {
@@ -774,6 +787,7 @@ function resetGame(game) {
   );
   game.mindGame = createMindGame();
   game.werewolf = createWerewolfGame();
+  game.letterJamGame = createLetterJamGame();
   return result;
 }
 

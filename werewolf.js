@@ -582,7 +582,9 @@ function advanceToNextNightStep(werewolf, participants, startIndex) {
   for (let index = startIndex + 1; index < NIGHT_ORDER.length; index += 1) {
     const role = NIGHT_ORDER[index];
     if (role === "doppelganger" && werewolf.night !== 1) continue;
-    if (aliveWithRole(werewolf, role).length === 0) continue;
+    const hasPlayer = aliveWithRole(werewolf, role).length > 0;
+    const isInCenter = werewolf.centerCards.includes(role);
+    if (!hasPlayer && !isInCenter) continue;
     werewolf.nightStepIndex = index;
     return;
   }

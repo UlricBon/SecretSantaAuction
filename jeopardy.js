@@ -73,4 +73,69 @@ function createJeopardyState(participantIds, hostParticipantId = null) {
   };
 }
 
-module.exports = { JEOPARDY_CATEGORIES, JEOPARDY_QUESTIONS, createJeopardyState };
+function cloneJeopardyCategories() {
+  return structuredClone(JEOPARDY_CATEGORIES);
+}
+
+function createMiniJeopardyGame(participantIds = [], hostParticipantId = null) {
+  return {
+    ...createJeopardyState(participantIds, hostParticipantId),
+    phase: "setup",
+    categories: cloneJeopardyCategories(),
+    selectedCategoryIds: [],
+  };
+}
+
+function normalizeJeopardyCategories(value) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) {
+    throw new Error("Add between 1 and 20 Jeopardy categories.");
+  }
+  const usedIds = new Set();
+  return value.map((entry) => {
+    const name = typeof entry?.name === "string" ? entry.name.trim().slice(0, 48) : "";
+    const id = typeof entry?.id === "string" ? entry.id.trim().toLowerCase() : "";
+    if (!name || !/^[a-z0-9-]{1,48}$/.test(id) || usedIds.has(id)) {
+      throw new Error("Each category needs a unique short ID and a name.");
+    }
+    usedIds.add(id);
+    if (!Array.isArray(entry.questions)) throw new Error(`${name} needs five questions.`);
+    const questions = [20, 40, 60, 80, 100].map((points) => {
+      const question = entry.questions.find((item) => Number(item.value) === points);
+      if (!question) throw new Error(`${name} needs a $${points} question.`);
+      const clue = typeof question.clue === "string" ? question.clue.trim().slice(0, 1200) : "";
+      const answer = typeof question.answer === "string" ? question.answer.trim().slice(0, 240) : "";
+      if (!clue || !answer) throw new Error(`${name} needs a clue and answer for $${points}.`);
+      const bonusClue = typeof question.bonusClue === "string" ? question.bonusClue.trim().slice(0, 600) : "";
+      const bonusAnswer = typeof question.bonusAnswer === "string" ? question.bonusAnswer.trim().slice(0, 240) : "";
+      if (Boolean(bonusClue) !== Boolean(bonusAnswer)) throw new Error(`${name} $${points}: provide both bonus clue and answer, or leave both blank.`);
+      const mediaType = ["image", "video", "audio"].includes(question.media?.type) ? question.media.type : "";
+      const mediaUrl = typeof question.media?.url === "string" ? question.media.url.trim().slice(0, 1600) : "";
+      let media = null;
+      if (mediaType && mediaUrl) {
+        let parsedUrl;
+        try { parsedUrl = new URL(mediaUrl); } catch { throw new Error(`${name} $${points}: enter a valid media URL.`); }
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error("Media URLs must start with http:// or https://.");
+        media = { type: mediaType, url: mediaUrl };
+      }
+      return {
+        id: `${id}-${points}`,
+        value: points,
+        clue,
+        answer,
+        bonusClue: bonusClue || "",
+        bonusAnswer: bonusAnswer || "",
+        media,
+      };
+    });
+    return { id, name, questions };
+  });
+}
+
+module.exports = {
+  JEOPARDY_CATEGORIES,
+  JEOPARDY_QUESTIONS,
+  cloneJeopardyCategories,
+  createJeopardyState,
+  createMiniJeopardyGame,
+  normalizeJeopardyCategories,
+};

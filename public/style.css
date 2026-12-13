@@ -757,6 +757,170 @@ button.jeopardy-cell:hover:not(:disabled) {
   font-weight: 700;
 }
 
+.jeopardy-game-icon {
+  background: #8d392f;
+  color: #fff8e9;
+}
+
+.jeopardy-setup {
+  max-width: 1000px;
+}
+
+.jeopardy-category-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin: 20px 0;
+}
+
+.jeopardy-category-picker label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fffefa;
+  cursor: pointer;
+}
+
+.jeopardy-category-picker small {
+  grid-column: 2;
+  color: var(--muted);
+}
+
+.jeopardy-setup-actions,
+.jeopardy-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.jeopardy-editor-categories {
+  margin: 18px 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffefa;
+}
+
+.jeopardy-editor-categories h3 {
+  margin: 0 0 14px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.jeopardy-edit-category-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.jeopardy-editor-list {
+  display: grid;
+  gap: 14px;
+}
+
+.jeopardy-edit-category,
+.jeopardy-edit-question {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.jeopardy-edit-category > legend,
+.jeopardy-edit-question > legend {
+  padding: 0 8px;
+  color: var(--forest);
+  font-weight: 700;
+}
+
+.jeopardy-edit-question {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0;
+  background: #fffefa;
+}
+
+.jeopardy-edit-question textarea,
+.jeopardy-edit-question input,
+.jeopardy-edit-question select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+}
+
+.jeopardy-edit-question textarea {
+  min-height: 75px;
+  resize: vertical;
+}
+
+.jeopardy-media-fields {
+  display: grid;
+  grid-template-columns: minmax(150px, 220px) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.jeopardy-reveal-media {
+  display: block;
+  max-width: min(100%, 720px);
+  max-height: 420px;
+  margin: 16px auto 0;
+  border-radius: 12px;
+  object-fit: contain;
+}
+
+.jeopardy-youtube-embed {
+  display: block;
+  width: min(100%, 720px);
+  aspect-ratio: 16 / 9;
+  margin: 16px auto 0;
+  border: 0;
+  border-radius: 12px;
+  background: #111;
+}
+
+.jeopardy-reveal-audio {
+  display: block;
+  width: min(100%, 520px);
+  margin: 16px auto 0;
+}
+
+.letter-jam-hints {
+  margin: 16px 0;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fffefa;
+}
+
+.letter-jam-hints h3 {
+  margin-bottom: 8px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.letter-jam-hints p {
+  margin: 6px 0;
+}
+
+.letter-jam-hint-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.letter-jam-hint-form textarea {
+  width: 100%;
+  min-height: 90px;
+}
+
+.letterjam-game-icon {
+  background: #9b6712;
+  color: #fffefa;
+}
+
 .mini-game-info,
 .mini-game-status {
   display: grid;
@@ -1216,6 +1380,196 @@ button.jeopardy-cell:hover:not(:disabled) {
   font-weight: 700;
 }
 
+.letter-jam-layout {
+  display: grid;
+  gap: 20px;
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.letter-jam-stage,
+.letter-jam-hand {
+  padding: 28px;
+}
+
+.letter-jam-stage h2 {
+  margin-bottom: 8px;
+  font-size: clamp(1.7rem, 4vw, 2.3rem);
+}
+
+.letter-jam-board-wrap {
+  margin: 24px 0;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #fffefa;
+}
+
+.letter-jam-board-wrap > .eyebrow {
+  margin-bottom: 14px;
+}
+
+.letter-jam-board {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 9px;
+  min-height: 90px;
+}
+
+.letter-jam-slot {
+  display: flex;
+  width: clamp(58px, 11vw, 82px);
+  min-height: 82px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 1px solid #dfc78f;
+  border-radius: 13px;
+  background: linear-gradient(155deg, #fffefa, #f5ead0);
+  box-shadow: 0 5px 13px rgb(34 45 38 / 7%);
+}
+
+.letter-jam-slot strong {
+  color: #9b6712;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 2.45rem;
+  line-height: 1;
+}
+
+.letter-jam-slot small {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.letter-jam-slot.empty {
+  border-style: dashed;
+  background: #f8f5ed;
+  box-shadow: none;
+  color: #b4aa96;
+  font-family: Georgia, serif;
+  font-size: 2rem;
+}
+
+.letter-jam-empty {
+  display: grid;
+  min-height: 90px;
+  place-items: center;
+  color: var(--muted);
+}
+
+.letter-jam-admin-progress {
+  margin: 18px 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: #fffefa;
+}
+
+.letter-jam-admin-progress h3,
+.letter-jam-hand h3 {
+  margin-bottom: 10px;
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.letter-jam-deal-controls {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.letter-jam-deal-controls .button {
+  margin-top: 8px;
+}
+
+.letter-jam-hand .muted {
+  margin-bottom: 14px;
+}
+
+.letter-jam-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.letter-jam-card {
+  display: flex;
+  width: 90px;
+  min-height: 128px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 6px;
+  border: 1px solid #e5d4ac;
+  border-radius: 14px;
+  background: linear-gradient(155deg, #fffefa, #f5ead0);
+  color: var(--forest);
+  box-shadow: 0 6px 14px rgb(34 45 38 / 8%);
+}
+
+.letter-jam-card.selected {
+  outline: 3px solid var(--gold);
+  transform: translateY(-4px);
+}
+
+.letter-jam-card strong {
+  color: #9b6712;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 2.5rem;
+}
+
+.letter-jam-card span {
+  color: var(--muted);
+  font-size: 0.7rem;
+}
+
+.letter-jam-positions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.letter-jam-positions .eyebrow {
+  flex-basis: 100%;
+  margin-bottom: 2px;
+}
+
+.letter-jam-position {
+  min-height: 44px;
+}
+
+.letter-jam-result {
+  margin: 18px 0;
+  padding: 22px;
+  border: 1px solid #b7d8b7;
+  border-radius: 16px;
+  background: #edf7ee;
+  text-align: center;
+}
+
+.letter-jam-result.incorrect {
+  border-color: #e8c99a;
+  background: #fff7e7;
+}
+
+.letter-jam-result h3 {
+  margin: 4px 0 8px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 2rem;
+  letter-spacing: 0.12em;
+}
+
+.letter-jam-result p:last-child {
+  margin-bottom: 0;
+}
+
 .jeopardy-scores h3 {
   margin-bottom: 10px;
   text-align: center;
@@ -1671,8 +2025,27 @@ button.jeopardy-cell:hover:not(:disabled) {
   }
 
   .mind-game-card,
-  .mind-hand-card {
+  .mind-hand-card,
+  .letter-jam-stage,
+  .letter-jam-hand {
     padding: 20px 16px;
+  }
+
+  .letter-jam-deal-controls > .button {
+    width: 100%;
+  }
+
+  .letter-jam-board-wrap {
+    padding: 16px 8px;
+  }
+
+  .letter-jam-slot {
+    width: 54px;
+    min-height: 70px;
+  }
+
+  .letter-jam-slot strong {
+    font-size: 2rem;
   }
 
   .werewolf-card {
@@ -1770,6 +2143,98 @@ button.jeopardy-cell:hover:not(:disabled) {
   .bid-form .button {
     width: 100%;
   }
+}
+
+.werewolf-narration-overlay {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: clamp(20px, 5vw, 72px);
+  overflow: auto;
+  background:
+    radial-gradient(ellipse at 50% 20%, rgb(215 168 77 / 18%), transparent 55%),
+    #101b17;
+  color: #fffdf7;
+}
+
+.werewolf-narration-content {
+  width: min(1200px, 100%);
+  text-align: center;
+}
+
+.werewolf-narration-overlay .eyebrow {
+  color: #e6b955;
+}
+
+.werewolf-narration-label {
+  margin: 10px 0 38px;
+  color: rgb(255 253 247 / 68%);
+  font-size: clamp(1rem, 2vw, 1.35rem);
+  letter-spacing: 0.06em;
+}
+
+.werewolf-narration-words {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(2rem, 7vw, 6rem);
+  line-height: 1.22;
+  text-wrap: pretty;
+}
+
+.werewolf-transcript-word {
+  display: inline-block;
+  margin: 0 0.08em 0.1em;
+  transition: color 120ms ease, opacity 120ms ease, text-shadow 120ms ease;
+}
+
+.werewolf-transcript-word.spoken {
+  color: rgb(255 253 247 / 55%);
+}
+
+.werewolf-transcript-word.current {
+  color: #ffd36e;
+  text-shadow: 0 0 28px rgb(255 211 110 / 50%);
+}
+
+.werewolf-transcript-word.upcoming {
+  color: #fffdf7;
+}
+
+.werewolf-narration-status {
+  margin-top: 44px;
+  color: rgb(255 253 247 / 68%);
+  font-size: 1rem;
+}
+
+.werewolf-transcript-toggle {
+  margin-top: 12px;
+  border-color: rgb(255 253 247 / 32%);
+  background: transparent;
+  color: #fffdf7;
+}
+
+.werewolf-audio-enable {
+  margin: 12px 8px 0 0;
+  border-color: #e6b955;
+  background: #e6b955;
+  color: #101b17;
+}
+
+.werewolf-audio-enable[hidden] {
+  display: none;
+}
+
+.werewolf-transcript-retry {
+  margin: 12px 8px 0 0;
+  border-color: #e6b955;
+  background: #e6b955;
+  color: #101b17;
+}
+
+.werewolf-transcript-retry[hidden] {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

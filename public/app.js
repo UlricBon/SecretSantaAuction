@@ -1,7 +1,15 @@
 ﻿const app = document.querySelector("#app");
 const sessionKey = "secret-santa-session";
+const isAdminRoute = ["/admin", "/admin/"].includes(location.pathname);
+const isLocalAdminAddress = ["localhost", "127.0.0.1", "::1", "0.0.0.0"].includes(location.hostname);
 const refreshIntervalMs = 1000;
 let session = readSession();
+if (isAdminRoute && isLocalAdminAddress) {
+  session = { role: "admin" };
+  localStorage.setItem(sessionKey, JSON.stringify(session));
+} else if (isAdminRoute && session?.role !== "admin") {
+  session = null;
+}
 let latestNotice = null;
 let pollingTimer = null;
 let addParticipantFormOpen = null;
@@ -9,20 +17,33 @@ let profileFormOpen = false;
 let wheelSpinning = false;
 let currentView = "auction";
 let selectedMiniGame = null;
+let selectedLetterJamCardId = null;
+let letterJamSubmitting = false;
+let letterJamDealing = false;
+let letterJamHintSubmitting = false;
+let jeopardyEditorOpen = false;
+let jeopardyEditingCategoryId = null;
+let jeopardyEditingCategoryDraft = null;
+let miniJeopardySelection = null;
 let lastAnimatedMindPlayId = null;
 let werewolfAutomationKey = null;
 let werewolfAdvanceTimer = null;
 let werewolfCountdownInterval = null;
-let werewolfSpeechWatchdog = null;
 let werewolfNarrationPending = false;
 let werewolfAdvanceAt = 0;
 let werewolfAdvancePending = false;
 let werewolfNarrationEnabled = true;
 let werewolfVoicePreference = localStorage.getItem("werewolf-voice-preference") || "";
-let werewolfAiVoiceAvailable = false;
-let werewolfAudioElement = null;
+let werewolfTranscriptState = null;
+let werewolfTranscriptHideTimer = null;
+let werewolfCurrentStep = null;
+let werewolfAudioContext = null;
+let werewolfAudioSource = null;
+let werewolfAudioUnlocked = false;
+let werewolfAudioUnlockWaiters = [];
 let werewolfAudioCleanup = null;
 let werewolfNarrationController = null;
+let werewolfNightCueKey = null;
 let werewolfDiscussionEndKey = null;
 let werewolfDiscussionInterval = null;
 let werewolfDiscussionAnnouncementKey = null;
@@ -268,26 +289,33 @@ function signOut(sendRequest = true) {
 
 function renderLogin(error = "", values = {}) {
   stopPolling();
-  const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
+  const showAdminLogin = isAdminRoute;
   app.innerHTML = `
     <div class="login-layout">
       <section class="intro">
         <p class="eyebrow">A little holiday competition</p>
         <h1>Secret Santa<br>Auction</h1>
-        <p class="intro-copy">A cozy little gift auction for your favorite people. Join as a participant or open the host controls.</p>
+        <p class="intro-copy">A cozy little gift auction for your favorite people. ${showAdminLogin ? "Host controls" : "Join as a participant or open the host controls"}.</p>
       </section>
       <section class="card login-card">
-        ${isLocalHost
-    ? `<button class="button secondary full" type="button" id="host-controls">Open host controls</button>`
-    : `<p class="notice">Host controls are available only on the computer running the app.</p>`}
-        <form id="login-form">
-          <div class="field">
-            <label for="login-name">Your name</label>
-            <input id="login-name" name="name" autocomplete="username" maxlength="40" value="${escapeHtml(values.name || "")}" required>
-          </div>
-          <button class="button full" type="submit">Join as participant</button>
-          ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
-        </form>
+        ${showAdminLogin ? `
+          <form id="admin-login-form">
+            <div class="field">
+              <label for="admin-code">Admin access code</label>
+              <input id="admin-code" name="code" type="password" autocomplete="current-password" autocapitalize="characters" spellcheck="false" required>
+            </div>
+            <button class="button full" type="submit">Open admin page</button>
+            ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
+          </form>` : `
+          ${isLocalAdminAddress ? `<button class="button secondary full" type="button" id="host-controls">Open host controls</button>` : ""}
+          <form id="login-form">
+            <div class="field">
+              <label for="login-name">Your name</label>
+              <input id="login-name" name="name" autocomplete="username" maxlength="40" value="${escapeHtml(values.name || "")}" required>
+            </div>
+            <button class="button full" type="submit">Join as participant</button>
+            ${error ? `<p class="error" role="alert">${escapeHtml(error)}</p>` : ""}
+          </form>`}
       </section>
     </div>`;
 
@@ -295,18 +323,18 @@ function renderLogin(error = "", values = {}) {
     setSession({ role: "admin" });
     await loadDashboard();
   });
-  app.querySelector("#login-form").addEventListener("submit", async (event) => {
+  app.querySelector(showAdminLogin ? "#admin-login-form" : "#login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     try {
-      const result = await api("/api/login/participant", {
+      const result = await api(showAdminLogin ? "/api/login/admin" : "/api/login/participant", {
         method: "POST",
-        body: JSON.stringify({ name: form.get("name") }),
+        body: JSON.stringify(showAdminLogin ? { code: form.get("code") } : { name: form.get("name") }),
       });
       setSession({ token: result.token, role: result.role });
       await loadDashboard();
     } catch (loginError) {
-      renderLogin(loginError.message, { name: form.get("name") });
+      renderLogin(loginError.message, showAdminLogin ? {} : { name: form.get("name") });
     }
   });
 }
@@ -336,7 +364,7 @@ function wireSignOut() {
   });
 }
 
-function renderMiniGamesHub(mindGame, werewolf) {
+function renderMiniGamesHub(mindGame, werewolf, letterJamGame, miniJeopardy) {
   const status = mindGame.status === "active"
     ? `Round ${mindGame.round} in progress · ${mindGame.lives} lives · ${mindGame.shurikens} shuriken`
     : mindGame.status === "lost"
@@ -355,7 +383,15 @@ function renderMiniGamesHub(mindGame, werewolf) {
         : werewolf.status === "day"
           ? "Day vote"
           : "Hunter action";
-  return `<main class="mini-games-hub"><section class="card mini-games-panel"><p class="eyebrow">Game library</p><h2>Mini games</h2><p class="muted">Choose a game to open it. More games can be added to this list.</p><div class="mini-game-list"><button class="mini-game-tile" type="button" data-open-mini-game="mind"><span class="mini-game-icon" aria-hidden="true">M</span><span class="mini-game-info"><strong>The Mind</strong><span>Play number cards in ascending order without talking.</span></span><span class="mini-game-status">${status}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button><button class="mini-game-tile" type="button" data-open-mini-game="werewolf"><span class="mini-game-icon werewolf-game-icon" aria-hidden="true">W</span><span class="mini-game-info"><strong>Werewolf</strong><span>Hidden roles, night actions, and village votes.</span></span><span class="mini-game-status">${escapeHtml(werewolfStatus)}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button></div></section></main>`;
+  const letterJamStatus = letterJamGame.status === "active"
+    ? `Round ${letterJamGame.round} · ${letterJamGame.placedCount}/${letterJamGame.requiredLength} letters placed`
+    : letterJamGame.status === "complete"
+      ? `Round ${letterJamGame.round} complete · ${letterJamGame.resultIsWord ? "valid word" : "not a dictionary word"}`
+      : letterJamGame.round
+        ? `Last played: Round ${letterJamGame.round}`
+        : "Ready to start";
+  const jeopardyStatus = miniJeopardy.phase === "active" ? `${miniJeopardy.remainingQuestionCount} clues remain` : "Choose categories and start";
+  return `<main class="mini-games-hub"><section class="card mini-games-panel"><p class="eyebrow">Game library</p><h2>Mini games</h2><p class="muted">Choose a game to open it. More games can be added to this list.</p><div class="mini-game-list"><button class="mini-game-tile" type="button" data-open-mini-game="mind"><span class="mini-game-icon" aria-hidden="true">M</span><span class="mini-game-info"><strong>The Mind</strong><span>Play number cards in ascending order without talking.</span></span><span class="mini-game-status">${status}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button><button class="mini-game-tile" type="button" data-open-mini-game="letterjam"><span class="mini-game-icon letterjam-game-icon" aria-hidden="true">L</span><span class="mini-game-info"><strong>Letter Jam</strong><span>Insert your letters into the shared word and see if it is in the dictionary.</span></span><span class="mini-game-status">${escapeHtml(letterJamStatus)}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button><button class="mini-game-tile" type="button" data-open-mini-game="jeopardy"><span class="mini-game-icon jeopardy-game-icon" aria-hidden="true">J</span><span class="mini-game-info"><strong>Jeopardy</strong><span>Pick clues, buzz in, and earn points across five categories.</span></span><span class="mini-game-status">${escapeHtml(jeopardyStatus)}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button><button class="mini-game-tile" type="button" data-open-mini-game="werewolf"><span class="mini-game-icon werewolf-game-icon" aria-hidden="true">W</span><span class="mini-game-info"><strong>Werewolf</strong><span>Hidden roles, night actions, and village votes.</span></span><span class="mini-game-status">${escapeHtml(werewolfStatus)}</span><span class="mini-game-arrow" aria-hidden="true">›</span></button></div></section></main>`;
 }
 
 function wireMiniGamesHub() {
@@ -505,10 +541,11 @@ function renderAdmin(state) {
   }
   if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest("#werewolf-voice-select")) return;
   if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-role-count")) return;
+  if (currentView === "minigames" && selectedMiniGame === "jeopardy" && document.activeElement?.closest("#jeopardy-editor-form")) return;
   const notice = noticeHtml();
   if (currentView === "minigames") {
     if (!selectedMiniGame) {
-      app.innerHTML = `${topbar("Admin")}${notice}${renderMiniGamesHub(state.mindGame, state.werewolf)}`;
+      app.innerHTML = `${topbar("Admin")}${notice}${renderMiniGamesHub(state.mindGame, state.werewolf, state.letterJamGame, state.miniJeopardy)}`;
       wireSignOut();
       wireMiniGamesHub();
       return;
@@ -518,6 +555,26 @@ function renderAdmin(state) {
       wireSignOut();
       wireMiniGameNavigation();
       wireWerewolfActions(true, state.werewolf);
+      return;
+    }
+    if (selectedMiniGame === "letterjam") {
+      app.innerHTML = `${topbar("Admin")}${notice}${renderLetterJamGame(true, state.letterJamGame)}`;
+      wireSignOut();
+      wireMiniGameNavigation();
+      wireLetterJamAdminActions(state.letterJamGame);
+      return;
+    }
+    if (selectedMiniGame === "jeopardy") {
+      if (state.miniJeopardy.setup) {
+        app.innerHTML = `${topbar("Admin")}${notice}${renderMiniJeopardySetup(true, state.miniJeopardy)}`;
+        wireSignOut();
+        wireMiniJeopardySetup(state.miniJeopardy);
+      } else {
+        app.innerHTML = `${topbar("Admin")}${notice}${renderJeopardyIntermission(true, state.miniJeopardy, true)}`;
+        wireSignOut();
+        wireJeopardyAdminActions(state.miniJeopardy, true);
+        wireMiniGameNavigation();
+      }
       return;
     }
     app.innerHTML = `${topbar("Admin")}${notice}${renderMindGame(true, state.mindGame)}`;
@@ -535,6 +592,7 @@ function renderAdmin(state) {
       }
     });
     document.querySelector("#mind-reset-game")?.addEventListener("click", async (event) => {
+      if (!window.confirm("Reset The Mind? This clears the current round, shared lives, shuriken, and played cards.")) return;
       event.currentTarget.disabled = true;
       try {
         await api("/api/admin/minigames/mind/reset", { method: "POST" });
@@ -611,13 +669,56 @@ function renderAdmin(state) {
   wireAdminActions();
 }
 
-function renderJeopardyIntermission(isAdmin, jeopardy) {
+function renderJeopardyQuestionEditor(categories) {
+  return `<div class="jeopardy-editor-list">${categories.map((category) => `<fieldset class="jeopardy-edit-category" data-category-id="${escapeHtml(category.id)}"><legend>${category.name ? `Edit ${escapeHtml(category.name)}` : "New category"}</legend><div class="form-field"><label>Category name</label><input class="jeopardy-category-name" maxlength="48" value="${escapeHtml(category.name)}" required></div>${category.questions.map((question) => `<fieldset class="jeopardy-edit-question" data-value="${question.value}"><legend>${question.value} points</legend><label>Clue<textarea class="jeopardy-clue-input" maxlength="1200" required>${escapeHtml(question.clue)}</textarea></label><label>Answer<input class="jeopardy-answer-input" maxlength="240" value="${escapeHtml(question.answer || "")}" required></label><label>Bonus question (optional)<textarea class="jeopardy-bonus-clue-input" maxlength="600">${escapeHtml(question.bonusClue || "")}</textarea></label><label>Bonus answer (required if bonus question is set)<input class="jeopardy-bonus-answer-input" maxlength="240" value="${escapeHtml(question.bonusAnswer || "")}"></label><div class="jeopardy-media-fields"><label>Reveal media type<select class="jeopardy-media-type"><option value="">None</option><option value="image" ${question.media?.type === "image" ? "selected" : ""}>Image</option><option value="video" ${question.media?.type === "video" ? "selected" : ""}>Video</option><option value="audio" ${question.media?.type === "audio" ? "selected" : ""}>Sound</option></select></label><label>Media URL<input class="jeopardy-media-url" type="url" maxlength="1600" placeholder="Direct media URL or YouTube link" value="${escapeHtml(question.media?.url || "")}"></label></div></fieldset>`).join("")}</fieldset>`).join("")}</div>`;
+}
+
+function renderMiniJeopardySetup(isAdmin, jeopardy) {
+  if (!isAdmin) return `<section class="card jeopardy-card"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Jeopardy</span></div><p class="eyebrow">Mini games · Jeopardy</p><h2>Jeopardy</h2><p class="muted">The host is setting up the categories. The game will appear here when it starts.</p></section>`;
+  if (miniJeopardySelection === null) miniJeopardySelection = [...jeopardy.selectedCategoryIds];
+  const categoryEditor = jeopardyEditorOpen
+    ? jeopardyEditingCategoryId
+      ? `<form id="jeopardy-editor-form">${renderJeopardyQuestionEditor([jeopardyEditingCategoryDraft || jeopardy.categories.find((entry) => entry.id === jeopardyEditingCategoryId)])}<div class="jeopardy-editor-actions"><button class="button secondary" id="jeopardy-cancel-category" type="button">Back to categories</button><button class="button" type="submit">Save category</button></div></form>`
+      : `<section class="jeopardy-editor-categories"><h3>Choose a category to edit</h3><div class="jeopardy-edit-category-list">${jeopardy.categories.map((category) => `<button class="button secondary" type="button" data-edit-jeopardy-category="${escapeHtml(category.id)}">${escapeHtml(category.name)}</button>`).join("")}</div><div class="jeopardy-editor-actions"><button class="button" id="jeopardy-add-category" type="button">Add a category</button><button class="button secondary" id="jeopardy-edit-close" type="button">Done editing</button></div></section>`
+    : "";
+  return `<main class="mini-games-hub"><section class="card mini-games-panel jeopardy-setup"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Jeopardy</span></div><p class="eyebrow">Question setup</p><h2>Choose five categories</h2><p class="muted">Select five categories for this game. Edit one category at a time, add double-points follow-ups, and attach answer reveal media with a direct URL or YouTube link.</p>${jeopardyEditorOpen ? categoryEditor : `<div class="jeopardy-category-picker">${jeopardy.categories.map((category) => `<label><input type="checkbox" data-jeopardy-category="${escapeHtml(category.id)}" ${miniJeopardySelection.includes(category.id) ? "checked" : ""}><span>${escapeHtml(category.name)}</span><small>${category.questions.length} clues</small></label>`).join("")}</div><div class="jeopardy-setup-actions"><button class="button" id="jeopardy-start-mini" type="button" ${jeopardy.categories.length < 5 ? "disabled" : ""}>Start Jeopardy</button><button class="button secondary" id="jeopardy-edit-toggle" type="button">Edit questions</button></div>`}</section></main>`;
+}
+
+function youtubeEmbedMarkup(value) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    let videoId = "";
+    if (host === "youtu.be") videoId = url.pathname.split("/").filter(Boolean)[0] || "";
+    else if (["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host)) {
+      videoId = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live)\/([^/?]+)/)?.[1] || "";
+    }
+    if (/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return `<iframe class="jeopardy-youtube-embed" src="https://www.youtube-nocookie.com/embed/${videoId}?rel=0" title="Jeopardy answer reveal" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`;
+    }
+  } catch {}
+  return "";
+}
+
+function renderJeopardyMedia(media) {
+  if (!media?.url) return "";
+  if (media.type === "image") return `<img class="jeopardy-reveal-media" src="${escapeHtml(media.url)}" alt="Jeopardy answer reveal">`;
+  if (media.type === "video" || media.type === "audio") {
+    const youtubeEmbed = youtubeEmbedMarkup(media.url);
+    if (youtubeEmbed) return youtubeEmbed;
+    if (media.type === "audio") return `<audio class="jeopardy-reveal-audio" src="${escapeHtml(media.url)}" controls></audio>`;
+    return `<video class="jeopardy-reveal-media" src="${escapeHtml(media.url)}" controls playsinline></video>`;
+  }
+  return "";
+}
+
+function renderJeopardyIntermission(isAdmin, jeopardy, miniGame = false) {
   const question = jeopardy?.activeQuestion;
   const answerReveal = jeopardy?.answerReveal;
   const bonusJudgementButtons = isAdmin && (jeopardy?.bonusAnswerOpen || jeopardy?.status === "bonus_clue")
     ? `<div class="jeopardy-judge bonus-judge"><p>Judge ${escapeHtml(jeopardy.responderName)}â€™s bonus answer:</p><button class="button" id="jeopardy-bonus-correct" type="button">Correct</button><button class="button danger" id="jeopardy-bonus-incorrect" type="button">Incorrect</button></div>`
     : "";
-  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}</section>` : "";
+  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}${renderJeopardyMedia(answerReveal.media)}</section>` : "";
   const scoreTable = `<div class="jeopardy-scores"><h3>Scores</h3>${jeopardy?.scores.map((entry) => `<div class="jeopardy-score-row"><span>${escapeHtml(entry.name)}</span><strong>${entry.score}</strong></div>`).join("") || ""}</div>`;
   const board = `<div class="jeopardy-board" aria-label="Jeopardy question board">
     ${jeopardy?.categories.map((category) => `<div class="jeopardy-category">${escapeHtml(category.name)}</div>`).join("") || ""}
@@ -648,14 +749,15 @@ function renderJeopardyIntermission(isAdmin, jeopardy) {
     </section>`;
   return `
     <section class="card jeopardy-card">
-      <p class="eyebrow">Round 1 complete Â· Intermission</p>
+      ${miniGame ? `<div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Jeopardy</span></div>` : ""}
+      <p class="eyebrow">${miniGame ? "Mini games · Jeopardy" : "Round 1 complete · Intermission"}</p>
       <h2>Jeopardy</h2>
       <p class="muted">${isAdmin ? `Pick a clue. The first participant to buzz will appear here.${jeopardy.hostName ? ` ${escapeHtml(jeopardy.hostName)} is hosting and receives unanswered points.` : ""}` : jeopardy.isHost ? "You are the Jeopardy host. You do not buzz in; unanswered points go to you." : "The first person to buzz in gets to answer."}</p>
       ${resultReveal}
       ${answerStatus}
       ${board}
       ${scoreTable}
-      ${isAdmin ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p><button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button><button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>` : `<p class="notice">Scores are just for Jeopardy and donâ€™t change auction balances.</p>`}
+      ${isAdmin ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p>${miniGame ? `<button class="button danger full" id="jeopardy-reset-mini" type="button">End Jeopardy and return to setup</button>` : `<button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button><button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>`}` : `<p class="notice">Correct answers add points to the balance; incorrect answers deduct points. Balances can go below zero.</p>`}
     </section>`;
 }
 
@@ -673,12 +775,12 @@ function renderMindGame(isAdmin, mindGame, participant = null) {
     : mindGame.status === "complete"
       ? `Round ${mindGame.round} is complete. Deal the next round when everyone is ready.`
       : "Start a round to deal everyone their private number cards.";
-  const roundAction = isAdmin && ["lost", "won"].includes(mindGame.status)
-    ? `<button class="button" id="mind-reset-game" type="button">Start a new Mind game</button>`
-    : isAdmin && mindGame.canStartRound
+  const roundAction = isAdmin && mindGame.canStartRound
     ? `<button class="button" id="mind-start-round" type="button">Deal round ${mindGame.round + 1}</button>`
     : isAdmin && mindGame.status === "active"
       ? `<p class="notice">The next round deals automatically after everyone plays all their cards in order.</p>`
+      : isAdmin && ["lost", "won"].includes(mindGame.status)
+        ? `<p class="notice">Reset the game to start a new Mind game.</p>`
       : isAdmin && mindGame.status !== "active"
         ? `<p class="notice">There are not enough unused numbers for another round. The number deck has ${mindGame.deckRemaining} cards left.</p>`
         : "";
@@ -694,7 +796,195 @@ function renderMindGame(isAdmin, mindGame, participant = null) {
     : participant
       ? `<section class="card mind-hand-card"><p class="eyebrow">Your cards</p><h2>${mindGame.status === "lost" ? "The group lost" : mindGame.status === "won" ? "The group wins" : mindGame.status === "complete" ? "Round complete" : "Waiting for the next round"}</h2><p class="muted">${mindGame.status === "lost" ? "A number was played out of order, so the game has ended. Ask the admin to start a new game." : mindGame.status === "won" ? "The group cleared every available round in ascending order." : mindGame.status === "complete" ? "You played all your cards. The admin can deal the next round." : "Your numbers will appear here when the admin deals a round."}</p></section>`
       : "";
-  return `<main class="mind-game-layout"><section class="card mind-game-card"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / The Mind</span></div><div class="mind-game-heading"><div><p class="eyebrow">Mini games · The Mind</p><h2>The Mind</h2><p class="muted">${escapeHtml(statusText)}</p><p class="subtle">Numbers range from 1 to ${mindGame.maxNumber}. The range grows by 20 for each player above four; a dealt number is never reused during this game.</p></div>${roundAction}</div><div class="mind-resource-bar"><span>Shared lives <strong>${mindGame.lives}/${mindGame.maxLives}</strong></span><span>Shared shuriken <strong>${mindGame.shurikens}/${mindGame.maxShurikens}</strong></span></div>${mindGame.roundNotice ? `<p class="notice mind-round-notice" role="status">${escapeHtml(mindGame.roundNotice)}</p>` : ""}<div class="mind-admin-stage">${newestCard}<div class="mind-progress"><h3>Cards remaining</h3>${progress}</div></div><section class="mind-history-section"><p class="eyebrow">Cards played</p>${playHistory}</section></section>${hand}</main>`;
+  return `<main class="mind-game-layout"><section class="card mind-game-card"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / The Mind</span>${isAdmin ? `<button class="button danger small" id="mind-reset-game" type="button">Reset game</button>` : ""}</div><div class="mind-game-heading"><div><p class="eyebrow">Mini games · The Mind</p><h2>The Mind</h2><p class="muted">${escapeHtml(statusText)}</p><p class="subtle">Numbers range from 1 to ${mindGame.maxNumber}. The range grows by 20 for each player above four; a dealt number is never reused during this game.</p></div>${roundAction}</div><div class="mind-resource-bar"><span>Shared lives <strong>${mindGame.lives}/${mindGame.maxLives}</strong></span><span>Shared shuriken <strong>${mindGame.shurikens}/${mindGame.maxShurikens}</strong></span></div>${mindGame.roundNotice ? `<p class="notice mind-round-notice" role="status">${escapeHtml(mindGame.roundNotice)}</p>` : ""}<div class="mind-admin-stage">${newestCard}<div class="mind-progress"><h3>Cards remaining</h3>${progress}</div></div><section class="mind-history-section"><p class="eyebrow">Cards played</p>${playHistory}</section></section>${hand}</main>`;
+}
+
+function renderLetterJamBoard(letterJamGame) {
+  const slotCount = Math.max(letterJamGame.requiredLength || 0, letterJamGame.board.length);
+  if (!slotCount) return `<div class="letter-jam-empty">The board is waiting for the first round.</div>`;
+  return `<div class="letter-jam-board" aria-label="Letter Jam word board">${Array.from({ length: slotCount }, (_, index) => {
+    const entry = letterJamGame.board.find((card) => card.slotIndex === index);
+    return `<div class="letter-jam-slot ${entry ? "filled" : "empty"}">${entry ? `<strong>${escapeHtml(entry.letter.toUpperCase())}</strong>${entry.participantName ? `<small>${escapeHtml(entry.participantName)}</small>` : ""}` : `<span>?</span>`}</div>`;
+  }).join("")}</div>`;
+}
+
+function renderLetterJamPositions(letterJamGame, selectedCard) {
+  if (!selectedCard) return `<p class="subtle">Choose a letter card first to pick where it goes.</p>`;
+  const { board } = letterJamGame;
+  const positionCount = board.length === 0 ? letterJamGame.requiredLength : board.length + 1;
+  const positions = Array.from({ length: positionCount }, (_, position) => {
+    const targetSlot = board.length === 0
+      ? position
+      : position === 0
+        ? board[0].slotIndex - 1
+        : position === board.length
+          ? board.at(-1).slotIndex + 1
+          : board[position].slotIndex;
+    const needsShift = board.length > 0 && (targetSlot < 0 || targetSlot >= letterJamGame.requiredLength);
+    const destination = needsShift
+      ? `shift letters ${position === 0 ? "right" : "left"} to make room`
+      : `box ${targetSlot + 1}`;
+    const label = board.length === 0
+      ? `Place in box ${position + 1}`
+      : position === 0
+        ? `Before ${board[0].letter.toUpperCase()} · ${destination}`
+        : position === board.length
+          ? `After ${board.at(-1).letter.toUpperCase()} · ${destination}`
+          : `Between ${board[position - 1].letter.toUpperCase()} and ${board[position].letter.toUpperCase()} · ${destination}`;
+    return `<button class="button secondary letter-jam-position" type="button" data-letterjam-position="${position}" ${letterJamSubmitting ? "disabled" : ""}>${escapeHtml(label)}</button>`;
+  }).join("");
+  return `<div class="letter-jam-positions"><p class="eyebrow">Where should ${escapeHtml(selectedCard.letter.toUpperCase())} go?</p>${positions}</div>`;
+}
+
+function renderLetterJamGame(isAdmin, letterJamGame, participant = null) {
+  const nextRound = letterJamGame.round + 1;
+  const participantCount = letterJamGame.participants.length;
+  const nextLength = participantCount + nextRound - 1;
+  const isComplete = letterJamGame.status === "complete";
+  const statusText = letterJamGame.status === "active"
+    ? `Round ${letterJamGame.round} · ${letterJamGame.placedCount} of ${letterJamGame.requiredLength} letters played`
+    : letterJamGame.status === "hinting"
+      ? `Round ${letterJamGame.round} · collecting hints (${letterJamGame.hintCount}/${letterJamGame.hintTarget})`
+    : isComplete
+      ? `Round ${letterJamGame.round} complete`
+      : letterJamGame.round
+        ? `Round ${letterJamGame.round} finished · ready for Round ${nextRound}`
+        : "Ready to start";
+  const result = isComplete
+    ? `<section class="letter-jam-result ${letterJamGame.resultIsWord ? "correct" : "incorrect"}"><p class="eyebrow">${letterJamGame.resultIsWord ? "Dictionary word" : "Not found in the dictionary"}</p><h3>${escapeHtml(letterJamGame.resultWord.toUpperCase())}</h3><p>${letterJamGame.resultIsWord ? "The letters formed a valid English word." : "The completed letters did not form a dictionary word."}</p></section>`
+    : "";
+  const hintList = letterJamGame.hints?.length
+    ? `<section class="letter-jam-hints"><h3>Player hints</h3>${letterJamGame.hints.map((entry) => `<p><strong>${escapeHtml(entry.participantName)}:</strong> ${escapeHtml(entry.hint)}</p>`).join("")}</section>`
+    : "";
+  const adminControls = isAdmin
+    ? letterJamGame.status === "hinting"
+      ? `<div class="letter-jam-deal-controls"><p class="muted">Hints submitted: ${letterJamGame.hintCount}/${letterJamGame.hintTarget}. Start the round when everyone has sent a hint.</p><button class="button" id="letter-jam-begin-round" type="button" ${letterJamGame.hintCount < letterJamGame.hintTarget ? "disabled" : ""}>Start Round ${letterJamGame.round}</button></div>`
+      : `<div class="letter-jam-deal-controls"><p class="muted">A random ${nextLength}-letter dictionary word will be chosen for Round ${nextRound}; players see their letters and submit hints before play begins.</p><button class="button" id="letter-jam-deal-round" type="button" ${letterJamGame.status === "active" || participantCount < 2 || letterJamDealing ? "disabled" : ""}>${letterJamDealing ? "Choosing a random word…" : `Deal letters · Round ${nextRound}`}</button></div>`
+    : "";
+  let hand = "";
+  if (!isAdmin) {
+    const cards = letterJamGame.hand || [];
+    if (selectedLetterJamCardId && !cards.some((card) => card.id === selectedLetterJamCardId)) selectedLetterJamCardId = null;
+    const selectedCard = cards.find((card) => card.id === selectedLetterJamCardId);
+    hand = letterJamGame.status === "hinting"
+      ? `<section class="card letter-jam-hand"><p class="eyebrow">Your letters · Round ${letterJamGame.round}</p><h3>${letterJamGame.ownHint ? "Hint submitted" : "Write one hint for your letters"}</h3><div class="letter-jam-cards">${cards.map((card) => `<div class="letter-jam-card"><span>Your letter</span><strong>${escapeHtml(card.letter.toUpperCase())}</strong></div>`).join("")}</div>${letterJamGame.ownHint ? `<p class="success" role="status">Your one hint is locked for this round.</p>` : `<form class="letter-jam-hint-form"><label for="letter-jam-hint">Your hint</label><textarea id="letter-jam-hint" name="hint" maxlength="160" required placeholder="Give the other players a hint about your letter or letters"></textarea><button class="button" type="submit" ${letterJamHintSubmitting ? "disabled" : ""}>Submit hint</button></form>`}</section>`
+      : letterJamGame.status === "active"
+      ? `<section class="card letter-jam-hand"><p class="eyebrow">Your letters · Round ${letterJamGame.round}</p><h3>Choose a card to play</h3><p class="muted">You may place it anywhere in the current order, between two letters or at either end. Existing letters shift to make room.</p><div class="letter-jam-cards">${cards.map((card) => `<button class="letter-jam-card ${card.id === selectedLetterJamCardId ? "selected" : ""}" type="button" data-letterjam-card="${escapeHtml(card.id)}"><span>Your letter</span><strong>${escapeHtml(card.letter.toUpperCase())}</strong><span>Choose position</span></button>`).join("") || `<p class="success">You have played all your letters.</p>`}</div>${renderLetterJamPositions(letterJamGame, selectedCard)}</section>`
+      : letterJamGame.status === "waiting"
+        ? `<section class="card letter-jam-hand"><p class="eyebrow">Your letters</p><h3>Waiting for the host</h3><p class="muted">The host will choose a secret word and deal your letters.</p></section>`
+        : `<section class="card letter-jam-hand"><p class="eyebrow">Round ${letterJamGame.round}</p><h3>Round complete</h3><p class="muted">The host will deal the next word when ready.</p></section>`;
+  }
+  return `<main class="letter-jam-layout"><section class="card letter-jam-stage"><div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Letter Jam</span>${isAdmin ? `<button class="button danger small" id="letter-jam-reset" type="button">Reset game</button>` : ""}</div><p class="eyebrow">Mini games · Letter Jam · ${escapeHtml(statusText)}</p><h2>Build the word</h2><p class="muted">Each new letter goes between or beside letters already played. Letters shift to make room and can never be replaced. The answer stays hidden until the board is full.</p><div class="letter-jam-board-wrap"><p class="eyebrow">${letterJamGame.status === "active" ? `Round ${letterJamGame.round} · ${letterJamGame.placedCount}/${letterJamGame.requiredLength} letters` : "Word board"}</p>${renderLetterJamBoard(letterJamGame)}</div>${hintList}${result}${isAdmin ? `<section class="letter-jam-admin-progress"><h3>${letterJamGame.status === "hinting" ? "Hints submitted" : "Letters left to play"}</h3>${letterJamGame.participants.map((entry) => `<div class="mind-progress-row"><span>${escapeHtml(entry.name)}</span><strong>${letterJamGame.status === "hinting" ? (letterJamGame.hints?.some((hint) => hint.participantId === entry.id) ? "Ready" : "Waiting") : entry.cardsRemaining}</strong></div>`).join("")}</section>` : ""}${adminControls}</section>${hand}</main>`;
+}
+
+function wireLetterJamAdminActions(letterJamGame) {
+  document.querySelector("#letter-jam-begin-round")?.addEventListener("click", async (event) => {
+    try {
+      event.currentTarget.disabled = true;
+      await api("/api/admin/minigames/letter-jam/begin-round", { method: "POST" });
+      latestNotice = { message: `Letter Jam round ${letterJamGame.round} has started.`, kind: "success" };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+  document.querySelector("#letter-jam-deal-round")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (letterJamDealing) return;
+    letterJamDealing = true;
+    button.disabled = true;
+    try {
+      const result = await api("/api/admin/minigames/letter-jam/start-round", {
+        method: "POST",
+      });
+      latestNotice = { message: `A random ${result.result.requiredLength}-letter word is dealt for Round ${result.result.round}.`, kind: "success" };
+      letterJamDealing = false;
+      await loadDashboard();
+    } catch (error) {
+      letterJamDealing = false;
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+  document.querySelector("#letter-jam-reset")?.addEventListener("click", async (event) => {
+    if (!window.confirm("Reset Letter Jam? This clears the current round and all played letters.")) return;
+    event.currentTarget.disabled = true;
+    try {
+      await api("/api/admin/minigames/letter-jam/reset", { method: "POST" });
+      selectedLetterJamCardId = null;
+      latestNotice = { message: "Letter Jam is reset and ready for Round 1.", kind: "success" };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+}
+
+function wireLetterJamPlayerActions(letterJamGame) {
+  document.querySelector(".letter-jam-hint-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (letterJamHintSubmitting) return;
+    const form = event.currentTarget;
+    const hand = form.closest(".letter-jam-hand");
+    const hint = new FormData(form).get("hint");
+    if (typeof hint !== "string" || !hint.trim()) return;
+    letterJamHintSubmitting = true;
+    form.replaceWith(Object.assign(document.createElement("p"), {
+      className: "success",
+      role: "status",
+      textContent: "Submitting your one hint…",
+    }));
+    try {
+      await api("/api/player/minigames/letter-jam/hint", {
+        method: "POST",
+        body: JSON.stringify({ hint }),
+      });
+      latestNotice = { message: "Your letter hint was submitted.", kind: "success" };
+      letterJamHintSubmitting = false;
+      await loadDashboard();
+    } catch (error) {
+      letterJamHintSubmitting = false;
+      latestNotice = { message: error.message, kind: "error" };
+      if (hand && document.body.contains(hand)) {
+        const message = hand.querySelector('[role="status"]');
+        if (message) message.remove();
+      }
+      await loadDashboard();
+    }
+  });
+  document.querySelectorAll("[data-letterjam-card]").forEach((button) => button.addEventListener("click", () => {
+    selectedLetterJamCardId = button.dataset.letterjamCard;
+    loadDashboard();
+  }));
+  document.querySelectorAll("[data-letterjam-position]").forEach((button) => button.addEventListener("click", async (event) => {
+    const positionButton = event.currentTarget;
+    if (!selectedLetterJamCardId || letterJamSubmitting) return;
+    letterJamSubmitting = true;
+    positionButton.disabled = true;
+    try {
+      const result = await api("/api/player/minigames/letter-jam/play", {
+        method: "POST",
+        body: JSON.stringify({ cardId: selectedLetterJamCardId, position: Number(positionButton.dataset.letterjamPosition) }),
+      });
+      selectedLetterJamCardId = null;
+      letterJamSubmitting = false;
+      latestNotice = {
+        message: result.result.completed
+          ? result.result.isWord
+            ? `The letters formed ${result.result.word.toUpperCase()}, a valid dictionary word!`
+            : `${result.result.word.toUpperCase()} was not found in the dictionary.`
+          : `${result.result.participantName} played ${result.result.letter.toUpperCase()}. The word is still hidden.`,
+        kind: result.result.completed ? (result.result.isWord ? "success" : "notice") : "success",
+      };
+      await loadDashboard();
+    } catch (error) {
+      letterJamSubmitting = false;
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  }));
 }
 
 function renderWerewolfRoleSelect(name, label, targets, id = "") {
@@ -760,72 +1050,138 @@ function werewolfVoiceKey(voice) {
   return `${voice.name}::${voice.lang}`;
 }
 
-function renderWerewolfVoicePicker(aiVoiceConfigured) {
-  const aiStatus = aiVoiceConfigured
-    ? `<p class="success">Gemini AI narrator · Algenib</p>`
-    : `<p class="notice">Gemini Algenib is not configured. Set GEMINI_API_KEY on the host to enable it; the host browser voice will be used meanwhile.</p>`;
-  if (!window.speechSynthesis) return `${aiStatus}<p class="subtle">Speech voices are unavailable in this browser.</p>`;
+function renderWerewolfVoicePicker() {
+  if (!window.speechSynthesis) return `<p class="notice">Narration is unavailable because this browser does not provide speech voices.</p>`;
   const voices = getWerewolfVoices();
-  return `${aiStatus}<label class="field werewolf-voice-picker" for="werewolf-voice-select">Fallback browser voice<select id="werewolf-voice-select"><option value="">Default voice</option>${voices.map((voice) => {
+  return `<p class="success">Browser narrator · no AI service or quota required</p><label class="field werewolf-voice-picker" for="werewolf-voice-select">Narrator voice<select id="werewolf-voice-select"><option value="">Default voice</option>${voices.map((voice) => {
     const key = werewolfVoiceKey(voice);
     return `<option value="${escapeHtml(key)}" ${werewolfVoicePreference === key ? "selected" : ""}>${escapeHtml(voice.name)} · ${escapeHtml(voice.lang)}${voice.default ? " · default" : ""}</option>`;
   }).join("")}</select></label>`;
 }
 
+function updateWerewolfTranscriptOverlay() {
+  let overlay = document.querySelector("#werewolf-narration-overlay");
+  if (!werewolfTranscriptState) {
+    overlay?.remove();
+    return;
+  }
+  if (!overlay) {
+    document.body.insertAdjacentHTML("beforeend", `<section class="werewolf-narration-overlay" id="werewolf-narration-overlay" role="status" aria-live="polite" aria-atomic="true"><div class="werewolf-narration-content"><p class="eyebrow">Werewolf narrator</p><p class="werewolf-narration-label"></p><h1 class="werewolf-narration-words"></h1><p class="werewolf-narration-status"></p><button class="button secondary werewolf-audio-enable" id="werewolf-transcript-enable-audio" type="button">Enable narrator audio</button><button class="button secondary werewolf-transcript-retry" id="werewolf-transcript-retry" type="button">Retry narration</button><button class="button secondary werewolf-transcript-toggle" id="werewolf-transcript-toggle" type="button">Mute voice narration</button></div></section>`);
+    overlay = document.querySelector("#werewolf-narration-overlay");
+  }
+  const state = werewolfTranscriptState;
+  const current = state.wordIndex;
+  overlay.querySelector(".werewolf-narration-label").textContent = state.label;
+  overlay.querySelector(".werewolf-narration-status").textContent = state.status;
+  const toggle = overlay.querySelector("#werewolf-transcript-toggle");
+  toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  const enableAudio = overlay.querySelector("#werewolf-transcript-enable-audio");
+  enableAudio.hidden = werewolfAudioUnlocked;
+  enableAudio.onclick = unlockWerewolfAudio;
+  const retry = overlay.querySelector("#werewolf-transcript-retry");
+  retry.hidden = !state.failed;
+  retry.onclick = retryWerewolfNarration;
+  overlay.querySelector(".werewolf-narration-words").innerHTML = state.words.map((word, index) => {
+    const wordState = index < current ? "spoken" : index === current ? "current" : "upcoming";
+    return `<span class="werewolf-transcript-word ${wordState}">${escapeHtml(word)}</span>`;
+  }).join(" ");
+}
+
+function beginWerewolfTranscript(text, label) {
+  if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
+  werewolfTranscriptHideTimer = null;
+  werewolfTranscriptState = {
+    label,
+    words: text.match(/\S+/g) || [],
+    wordIndex: -1,
+    status: "Preparing narration…",
+  };
+  updateWerewolfTranscriptOverlay();
+}
+
+function setWerewolfTranscriptProgress(wordIndex, status = "Speaking…") {
+  if (!werewolfTranscriptState) return;
+  werewolfTranscriptState.wordIndex = Math.max(-1, Math.min(werewolfTranscriptState.words.length - 1, wordIndex));
+  werewolfTranscriptState.status = status;
+  updateWerewolfTranscriptOverlay();
+}
+
+function finishWerewolfTranscript() {
+  if (!werewolfTranscriptState) return;
+  if (werewolfTranscriptState.failed) return;
+  werewolfTranscriptState.wordIndex = werewolfTranscriptState.words.length - 1;
+  werewolfTranscriptState.status = "Narration complete";
+  updateWerewolfTranscriptOverlay();
+  werewolfTranscriptHideTimer = setTimeout(() => {
+    werewolfTranscriptState = null;
+    werewolfTranscriptHideTimer = null;
+    updateWerewolfTranscriptOverlay();
+  }, 700);
+}
+
+function showWerewolfNarrationError(error) {
+  if (!werewolfTranscriptState) return;
+  if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
+  werewolfTranscriptHideTimer = null;
+  werewolfTranscriptState.failed = true;
+  werewolfTranscriptState.status = `Narration failed: ${error.message}. Click Retry narration.`;
+  updateWerewolfTranscriptOverlay();
+}
+
+function retryWerewolfNarration() {
+  if (werewolfCurrentStep) {
+    werewolfTranscriptState = null;
+    updateWerewolfTranscriptOverlay();
+    startWerewolfNarration(werewolfCurrentStep);
+  }
+}
+
 function stopWerewolfAudio() {
   werewolfNarrationController?.abort();
   werewolfNarrationController = null;
-  if (werewolfAudioElement) {
-    werewolfAudioElement.pause();
-    werewolfAudioElement.currentTime = 0;
-    werewolfAudioElement = null;
-  }
   werewolfAudioCleanup?.();
   werewolfAudioCleanup = null;
+  try { werewolfAudioSource?.stop(); } catch {}
+  werewolfAudioSource = null;
 }
 
-async function playGeminiAlgenib(text, style) {
-  const controller = new AbortController();
-  werewolfNarrationController = controller;
-  const timeout = setTimeout(() => controller.abort(), 65_000);
+function unlockWerewolfAudio() {
   try {
-    const response = await fetch("/api/admin/minigames/werewolf/narrate", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
-      },
-      body: JSON.stringify({ text, style }),
-      signal: controller.signal,
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) {
+      window.speechSynthesis?.resume?.();
+      werewolfAudioUnlocked = Boolean(window.speechSynthesis);
+      werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(werewolfAudioUnlocked));
+      updateWerewolfTranscriptOverlay();
+      return Promise.resolve(werewolfAudioUnlocked);
+    }
+    if (!werewolfAudioContext) werewolfAudioContext = new AudioContextClass();
+    const resumed = werewolfAudioContext.state === "running" ? Promise.resolve() : werewolfAudioContext.resume();
+    return resumed.then(() => {
+      const buffer = werewolfAudioContext.createBuffer(1, 1, werewolfAudioContext.sampleRate);
+      const source = werewolfAudioContext.createBufferSource();
+      const gain = werewolfAudioContext.createGain();
+      gain.gain.value = 0;
+      source.buffer = buffer;
+      source.connect(gain).connect(werewolfAudioContext.destination);
+      source.start();
+      werewolfAudioUnlocked = werewolfAudioContext.state === "running";
+      window.speechSynthesis?.resume?.();
+      werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(werewolfAudioUnlocked));
+      updateWerewolfTranscriptOverlay();
+      return werewolfAudioUnlocked;
+    }).catch(() => {
+      latestNotice = { message: "Click Enable narrator audio on the host screen to allow Werewolf narration.", kind: "notice" };
+      return false;
     });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || "Gemini narration is unavailable.");
-    }
-    const audioUrl = URL.createObjectURL(await response.blob());
-    try {
-      await new Promise((resolve, reject) => {
-        const audio = new Audio(audioUrl);
-        werewolfAudioElement = audio;
-        const finish = (error) => {
-          URL.revokeObjectURL(audioUrl);
-          if (werewolfAudioElement === audio) werewolfAudioElement = null;
-          werewolfAudioCleanup = null;
-          if (error) reject(error);
-          else resolve();
-        };
-        werewolfAudioCleanup = () => finish();
-        audio.onended = () => finish();
-        audio.onerror = () => finish(new Error("The browser could not play the Algenib narration."));
-        audio.play().catch(finish);
-      });
-    } finally {
-      URL.revokeObjectURL(audioUrl);
-    }
-  } finally {
-    clearTimeout(timeout);
-    if (werewolfNarrationController === controller) werewolfNarrationController = null;
+  } catch {
+    return Promise.resolve(false);
   }
+}
+
+function waitForWerewolfAudioUnlock() {
+  if (werewolfAudioUnlocked) return Promise.resolve(true);
+  return new Promise((resolve) => werewolfAudioUnlockWaiters.push(resolve));
 }
 
 function speakLocalWerewolfLine(text, style) {
@@ -837,24 +1193,49 @@ function speakLocalWerewolfLine(text, style) {
   const selectedVoice = voices.find((voice) => werewolfVoiceKey(voice) === werewolfVoicePreference) || voices.find((voice) => voice.default) || voices[0];
   if (selectedVoice) utterance.voice = selectedVoice;
   return new Promise((resolve) => {
-    utterance.onend = resolve;
-    utterance.onerror = resolve;
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      window.speechSynthesis.cancel();
+      resolve();
+    }, Math.max(15_000, text.split(/\s+/).length * 1_000));
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve();
+    };
+    utterance.onstart = () => setWerewolfTranscriptProgress(0, `Speaking · ${selectedVoice?.name || "browser voice"}`);
+    utterance.onboundary = (event) => {
+      if (event.name && event.name !== "word") return;
+      const precedingText = text.slice(0, event.charIndex).trim();
+      const wordIndex = precedingText ? precedingText.split(/\s+/).length : 0;
+      setWerewolfTranscriptProgress(wordIndex, `Speaking · ${selectedVoice?.name || "browser voice"}`);
+    };
+    utterance.onend = finish;
+    utterance.onerror = finish;
     window.speechSynthesis.speak(utterance);
   });
 }
 
-async function speakWerewolfLine(text, style = "calm") {
+async function speakWerewolfLine(text, style = "calm", label = "Werewolf narration") {
   if (!werewolfNarrationEnabled) return;
-  if (werewolfAiVoiceAvailable) {
-    try {
-      await playGeminiAlgenib(text, style);
-      return;
-    } catch (error) {
-      if (!werewolfNarrationEnabled) return;
-      latestNotice = { message: `Gemini narration failed; using the browser voice. ${error.message}`, kind: "notice" };
+  beginWerewolfTranscript(text, label);
+  try {
+    if (!werewolfAudioUnlocked) {
+      setWerewolfTranscriptProgress(-1, "Click Enable narrator audio on the host screen to start narration.");
+      const unlocked = await waitForWerewolfAudioUnlock();
+      if (!unlocked || !werewolfNarrationEnabled) return;
     }
+    setWerewolfTranscriptProgress(-1, "Starting browser voice…");
+    if (werewolfNarrationEnabled) await speakLocalWerewolfLine(text, style);
+  } catch (error) {
+    showWerewolfNarrationError(error);
+    throw error;
+  } finally {
+    finishWerewolfTranscript();
   }
-  if (werewolfNarrationEnabled) await speakLocalWerewolfLine(text, style);
 }
 
 function werewolfDiscussionTimeText(endsAt) {
@@ -882,7 +1263,7 @@ function wireWerewolfDiscussionCountdown(werewolf, isHost) {
         werewolf.nightFinishedGame ? werewolf.nightNarration : "",
         werewolf.winNarration,
       ].filter(Boolean).join(" ") || werewolf.outcome || `${werewolf.winner} wins.`;
-      speakWerewolfLine(ending, "dramatic");
+      speakWerewolfLine(ending, "calm", "Game result");
     }
     return;
   }
@@ -912,7 +1293,8 @@ function wireWerewolfDiscussionCountdown(werewolf, isHost) {
     const outcome = werewolf.nightNarration || werewolf.publicLog?.at(-1) || `Night ${werewolf.night}: the night is over.`;
     speakWerewolfLine(
       `${outcome} Morning has come. You have two minutes to discuss and vote. If anyone has not voted when time runs out, the vote will be skipped.`,
-      "mixed",
+      "calm",
+      `Night ${werewolf.night} · Morning announcement`,
     ).then(async () => {
       try {
         await api("/api/admin/minigames/werewolf/discussion/start", { method: "POST", body: "{}" });
@@ -933,10 +1315,8 @@ function wireWerewolfDiscussionCountdown(werewolf, isHost) {
 function clearWerewolfAutomationTimers() {
   if (werewolfAdvanceTimer) clearTimeout(werewolfAdvanceTimer);
   if (werewolfCountdownInterval) clearInterval(werewolfCountdownInterval);
-  if (werewolfSpeechWatchdog) clearTimeout(werewolfSpeechWatchdog);
   werewolfAdvanceTimer = null;
   werewolfCountdownInterval = null;
-  werewolfSpeechWatchdog = null;
   werewolfAdvanceAt = 0;
 }
 
@@ -993,35 +1373,71 @@ function startWerewolfNarration(step) {
     updateWerewolfCountdown();
     return;
   }
+  if (werewolfTranscriptState?.failed) return;
   if (!werewolfNarrationEnabled) {
+    werewolfNightCueKey = String(step.night);
     startWerewolfActionWindow(stepKey);
     return;
   }
   werewolfNarrationPending = true;
-  const narration = `Everyone, keep your eyes closed. ${werewolfNarrationLines[step.role] || `${step.name}, wake up and take your turn.`} Everyone, close your eyes again.`;
-  werewolfSpeechWatchdog = setTimeout(() => startWerewolfActionWindow(stepKey), 40_000);
-  speakWerewolfLine(narration, "calm")
+  const nightKey = String(step.night);
+  if (werewolfNightCueKey !== nightKey) {
+    const cue = `Night ${step.night} is beginning. Everyone, close your eyes and listen for your role.`;
+    speakWerewolfLine(cue, "calm", `Night ${step.night} begins`)
+      .then(() => {
+        werewolfNightCueKey = nightKey;
+        werewolfNarrationPending = false;
+        startWerewolfNarration(step);
+      })
+      .catch((error) => {
+        latestNotice = { message: error.message, kind: "error" };
+        werewolfNarrationPending = false;
+        updateWerewolfCountdown();
+      });
+    updateWerewolfCountdown();
+    return;
+  }
+  const rolePrompt = step.actors?.length
+    ? werewolfNarrationLines[step.role] || `${step.name}, wake up and take your turn.`
+    : `${step.name}, close your eyes. Your card is in the center, so no player takes an action.`;
+  const narration = `Everyone, keep your eyes closed. ${rolePrompt} Everyone, close your eyes again.`;
+  speakWerewolfLine(narration, "calm", `Night ${step.night} · ${step.name} wakes`)
     .then(() => startWerewolfActionWindow(stepKey))
     .catch((error) => {
       latestNotice = { message: error.message, kind: "error" };
-      startWerewolfActionWindow(stepKey);
+      werewolfNarrationPending = false;
+      updateWerewolfCountdown();
     });
   updateWerewolfCountdown();
 }
 
+function toggleWerewolfNarration() {
+  werewolfNarrationEnabled = !werewolfNarrationEnabled;
+  if (!werewolfNarrationEnabled) {
+    werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(false));
+    stopWerewolfAudio();
+    window.speechSynthesis?.cancel();
+    if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
+    werewolfTranscriptHideTimer = null;
+    werewolfTranscriptState = null;
+    updateWerewolfTranscriptOverlay();
+    const step = werewolfCurrentStep;
+    if (step) startWerewolfActionWindow(`${step.night}:${step.role}`);
+  }
+  const text = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  const pageToggle = document.querySelector("#werewolf-voice-toggle");
+  const overlayToggle = document.querySelector("#werewolf-transcript-toggle");
+  if (pageToggle) pageToggle.textContent = text;
+  if (overlayToggle) overlayToggle.textContent = text;
+}
+
 function wireWerewolfAutomation(werewolf) {
+  werewolfCurrentStep = werewolf.status === "night" ? werewolf.step : null;
   const toggle = document.querySelector("#werewolf-voice-toggle");
   if (toggle) toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
-  toggle?.addEventListener("click", () => {
-    werewolfNarrationEnabled = !werewolfNarrationEnabled;
-    if (!werewolfNarrationEnabled) {
-      stopWerewolfAudio();
-      window.speechSynthesis?.cancel();
-      const step = werewolf.step;
-      if (step) startWerewolfActionWindow(`${step.night}:${step.role}`);
-    }
-    if (toggle.isConnected) toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
-  });
+  if (toggle) toggle.onclick = toggleWerewolfNarration;
+  const transcriptToggle = document.querySelector("#werewolf-transcript-toggle");
+  if (transcriptToggle) transcriptToggle.onclick = toggleWerewolfNarration;
 
   if (werewolf.status !== "night") {
     clearWerewolfAutomationTimers();
@@ -1032,30 +1448,30 @@ function wireWerewolfAutomation(werewolf) {
     werewolfAutomationKey = null;
     werewolfAdvancePending = false;
     werewolfNarrationPending = false;
+    if (werewolf.status === "setup") werewolfNightCueKey = null;
     return;
   }
   if (werewolf.step) startWerewolfNarration(werewolf.step);
   else updateWerewolfCountdown();
 }
 
-function renderWerewolfAdmin(werewolf, participants, aiVoiceConfigured = false) {
-  werewolfAiVoiceAvailable = aiVoiceConfigured;
+function renderWerewolfAdmin(werewolf, participants) {
   let body = "";
   if (werewolf.status === "setup") {
     body = renderWerewolfSetup(werewolf, participants);
   } else if (werewolf.status === "night") {
     const step = werewolf.step;
     const order = ["Doppelganger", "Knight", "Werewolf", "Henchman", "Vampire", "Seer", "Mason", "Couple", "Troublemaker", "Robber"];
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Automatic narration</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for: ${step.actors.map(escapeHtml).join(", ")}.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><p class="notice" id="werewolf-countdown" role="status" aria-live="polite">Starting narration…</p><p class="subtle">Each role gets a 5 second action window after its spoken prompt. The game advances automatically; actions not submitted in time are skipped. Keep this host page open during Werewolf.</p><button class="button secondary small" id="werewolf-voice-toggle" type="button">Mute voice narration</button>${renderWerewolfVoicePicker(aiVoiceConfigured)}<ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Automatic narration</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for active players to act.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><p class="notice" id="werewolf-countdown" role="status" aria-live="polite">Starting narration…</p><p class="subtle">Each role gets a 5 second action window after its spoken prompt. The game advances automatically; actions not submitted in time are skipped. Keep this host page open during Werewolf.</p><button class="button secondary small" id="werewolf-voice-toggle" type="button">Mute voice narration</button>${renderWerewolfVoicePicker()}<ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "day") {
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice. If anyone is still missing a vote when time expires, the vote is skipped.</p><p class="notice" id="werewolf-discussion-countdown" role="status">Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}</p>${renderWerewolfVoicePicker(aiVoiceConfigured)}<div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice. If anyone is still missing a vote when time expires, the vote is skipped.</p><p class="notice" id="werewolf-discussion-countdown" role="status">Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}</p>${renderWerewolfVoicePicker()}<div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "hunter") {
     body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>Waiting for the Hunter</h2><p class="muted">The voted-out Hunter chooses one living player on their own screen.</p>${renderWerewolfPublicLog(werewolf)}</section></main>`;
   } else if (werewolf.status === "finished") {
     const originalVampireWinners = werewolf.winner === "Vampires" ? `<p class="success">Original Vampire winner: ${werewolf.winnerPlayers.map((player) => escapeHtml(player.name)).join(", ") || "none"}. Players turned by a bite do not win.</p>` : "";
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Werewolf · Game over</p><h2>${escapeHtml(werewolf.winner)} ${werewolf.winner === "Village" ? "wins" : "win"}</h2><p class="muted">${escapeHtml(werewolf.outcome)}</p>${originalVampireWinners}${renderWerewolfPublicLog(werewolf)}${renderWerewolfAssignments(werewolf.roleAssignments)}<h3>Center cards</h3><div class="werewolf-center-cards werewolf-center-reveal">${werewolf.centerCards.map((card) => `<span>${escapeHtml(card.roleName)}</span>`).join("")}</div><button class="button full" id="werewolf-reset" type="button">Set up another game</button></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Werewolf · Game over</p><h2>${escapeHtml(werewolf.winner)} ${werewolf.winner === "Village" ? "wins" : "win"}</h2><p class="muted">${escapeHtml(werewolf.outcome)}</p>${originalVampireWinners}${renderWerewolfPublicLog(werewolf)}${renderWerewolfAssignments(werewolf.roleAssignments)}<h3>Center cards</h3><div class="werewolf-center-cards werewolf-center-reveal">${werewolf.centerCards.map((card) => `<span>${escapeHtml(card.roleName)}</span>`).join("")}</div></section></main>`;
   }
-  return `<div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Werewolf</span></div>${body}`;
+  return `<div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Werewolf</span><button class="button danger small" id="werewolf-reset" type="button">Reset game</button></div>${body}`;
 }
 
 function renderWerewolfAssignments(assignments = []) {
@@ -1108,6 +1524,7 @@ function wireWerewolfActions(isAdmin, werewolf) {
       else if (result.werewolf?.roundNotice) latestNotice = { message: result.werewolf.roundNotice, kind: "notice" };
       document.activeElement?.blur?.();
       await loadDashboard();
+      return result;
     } catch (error) {
       latestNotice = { message: error.message, kind: "error" };
       document.activeElement?.blur?.();
@@ -1122,8 +1539,10 @@ function wireWerewolfActions(isAdmin, werewolf) {
       count: Number(control.value),
     });
   }));
-  document.querySelector("#werewolf-start")?.addEventListener("click", (event) =>
-    send(event.currentTarget, "/api/admin/minigames/werewolf/start", {}));
+  document.querySelector("#werewolf-start")?.addEventListener("click", (event) => {
+    unlockWerewolfAudio();
+    send(event.currentTarget, "/api/admin/minigames/werewolf/start", {});
+  });
   document.querySelector("#werewolf-advance")?.addEventListener("click", (event) =>
     send(event.currentTarget, "/api/admin/minigames/werewolf/advance-night", {}));
   document.querySelector("#werewolf-close-vote")?.addEventListener("click", (event) =>
@@ -1166,7 +1585,8 @@ function wireWerewolfActions(isAdmin, werewolf) {
   });
 }
 
-function wireJeopardyAdminActions(jeopardy) {
+function wireJeopardyAdminActions(jeopardy, miniGame = false) {
+  const base = miniGame ? "/api/admin/minigames/jeopardy" : "/api/admin/jeopardy";
   const performAction = async (button, endpoint, body = {}, successMessage = "") => {
     button.disabled = true;
     try {
@@ -1181,19 +1601,19 @@ function wireJeopardyAdminActions(jeopardy) {
     }
   };
   document.querySelectorAll("[data-jeopardy-question]").forEach((button) => button.addEventListener("click", () =>
-    performAction(button, "/api/admin/jeopardy/select", { questionId: button.dataset.jeopardyQuestion })));
+    performAction(button, `${base}/select`, { questionId: button.dataset.jeopardyQuestion })));
   document.querySelectorAll("[data-jeopardy-judge]").forEach((button) => button.addEventListener("click", () =>
-    performAction(button, "/api/admin/jeopardy/judge", { correct: button.dataset.jeopardyJudge === "true" })));
+    performAction(button, `${base}/judge`, { correct: button.dataset.jeopardyJudge === "true" })));
   document.querySelector("#jeopardy-bonus-correct")?.addEventListener("click", (event) =>
-    performAction(event.currentTarget, "/api/admin/jeopardy/judge", { correct: true }));
+    performAction(event.currentTarget, `${base}/judge`, { correct: true }));
   document.querySelector("#jeopardy-bonus-incorrect")?.addEventListener("click", (event) =>
-    performAction(event.currentTarget, "/api/admin/jeopardy/judge", { correct: false }));
+    performAction(event.currentTarget, `${base}/judge`, { correct: false }));
   document.querySelector("#jeopardy-reveal-bonus")?.addEventListener("click", (event) =>
-    performAction(event.currentTarget, "/api/admin/jeopardy/bonus"));
+    performAction(event.currentTarget, `${base}/bonus`));
   document.querySelector("#jeopardy-skip-bonus")?.addEventListener("click", (event) =>
-    performAction(event.currentTarget, "/api/admin/jeopardy/skip-bonus"));
+    performAction(event.currentTarget, `${base}/skip-bonus`));
   document.querySelector("#jeopardy-skip")?.addEventListener("click", (event) =>
-    performAction(event.currentTarget, "/api/admin/jeopardy/skip"));
+    performAction(event.currentTarget, `${base}/skip`));
   document.querySelector("#continue-round-two")?.addEventListener("click", (event) =>
     performAction(event.currentTarget, "/api/admin/game/jeopardy/continue", {}, "Jeopardy complete. Round 2 is ready."));
   document.querySelector("#jeopardy-reset-game")?.addEventListener("click", async (event) => {
@@ -1206,6 +1626,110 @@ function wireJeopardyAdminActions(jeopardy) {
         message: `Game reset. ${reset.discardedAuctions} auction round${reset.discardedAuctions === 1 ? "" : "s"} and ${reset.discardedBids} bid${reset.discardedBids === 1 ? "" : "s"} cleared. Participant names and gift details were kept.`,
         kind: "success",
       };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+  document.querySelector("#jeopardy-reset-mini")?.addEventListener("click", async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await api("/api/admin/minigames/jeopardy/reset", { method: "POST" });
+      latestNotice = { message: "Jeopardy ended. Edit the question bank or choose categories for a new game.", kind: "success" };
+      await loadDashboard();
+    } catch (error) {
+      latestNotice = { message: error.message, kind: "error" };
+      await loadDashboard();
+    }
+  });
+}
+
+function wireMiniJeopardySetup(jeopardy) {
+  wireMiniGameNavigation();
+  document.querySelectorAll("[data-jeopardy-category]").forEach((input) => input.addEventListener("change", () => {
+    miniJeopardySelection = [...document.querySelectorAll("[data-jeopardy-category]:checked")].map((entry) => entry.dataset.jeopardyCategory);
+  }));
+  document.querySelector("#jeopardy-edit-toggle")?.addEventListener("click", () => {
+    jeopardyEditorOpen = true;
+    jeopardyEditingCategoryId = null;
+    jeopardyEditingCategoryDraft = null;
+    loadDashboard();
+  });
+  document.querySelectorAll("[data-edit-jeopardy-category]").forEach((button) => button.addEventListener("click", () => {
+    jeopardyEditingCategoryId = button.dataset.editJeopardyCategory;
+    jeopardyEditingCategoryDraft = null;
+    loadDashboard();
+  }));
+  document.querySelector("#jeopardy-edit-close")?.addEventListener("click", () => {
+    jeopardyEditorOpen = false;
+    jeopardyEditingCategoryId = null;
+    jeopardyEditingCategoryDraft = null;
+    loadDashboard();
+  });
+  document.querySelector("#jeopardy-add-category")?.addEventListener("click", () => {
+    const n = Date.now().toString(36);
+    jeopardyEditingCategoryDraft = {
+      id: `custom-${n}`,
+      name: "",
+      questions: [20, 40, 60, 80, 100].map((value) => ({ id: `custom-${n}-${value}`, value, clue: "", answer: "", bonusClue: "", bonusAnswer: "", media: null })),
+    };
+    jeopardyEditingCategoryId = jeopardyEditingCategoryDraft.id;
+    loadDashboard();
+  });
+  document.querySelector("#jeopardy-cancel-category")?.addEventListener("click", () => {
+    jeopardyEditingCategoryId = null;
+    jeopardyEditingCategoryDraft = null;
+    document.activeElement?.blur?.();
+    loadDashboard();
+  });
+  document.querySelector("#jeopardy-editor-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fieldset = event.currentTarget.querySelector(".jeopardy-edit-category");
+    const name = fieldset.querySelector(".jeopardy-category-name").value.trim();
+    const category = {
+      id: fieldset.dataset.categoryId || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
+      name,
+      questions: [...fieldset.querySelectorAll(".jeopardy-edit-question")].map((question) => {
+        const mediaType = question.querySelector(".jeopardy-media-type").value;
+        const mediaUrl = question.querySelector(".jeopardy-media-url").value.trim();
+        return {
+          value: Number(question.dataset.value),
+          clue: question.querySelector(".jeopardy-clue-input").value,
+          answer: question.querySelector(".jeopardy-answer-input").value,
+          bonusClue: question.querySelector(".jeopardy-bonus-clue-input").value,
+          bonusAnswer: question.querySelector(".jeopardy-bonus-answer-input").value,
+          media: mediaType && mediaUrl ? { type: mediaType, url: mediaUrl } : null,
+        };
+      }),
+    };
+    const categoryIndex = jeopardy.categories.findIndex((entry) => entry.id === category.id);
+    const categories = [...jeopardy.categories];
+    if (categoryIndex === -1) categories.push(category);
+    else categories[categoryIndex] = category;
+    try {
+      await api("/api/admin/minigames/jeopardy/categories", { method: "PUT", body: JSON.stringify({ categories }) });
+      miniJeopardySelection = miniJeopardySelection.filter((id) => categories.some((category) => category.id === id));
+      jeopardyEditingCategoryId = null;
+      jeopardyEditingCategoryDraft = null;
+      latestNotice = { message: `${category.name} saved. Choose another category to edit or close the editor.`, kind: "success" };
+      document.activeElement?.blur?.();
+      await loadDashboard();
+    } catch (error) {
+      jeopardyEditingCategoryDraft = category;
+      latestNotice = { message: error.message, kind: "error" };
+      document.activeElement?.blur?.();
+      await loadDashboard();
+    }
+  });
+  document.querySelector("#jeopardy-start-mini")?.addEventListener("click", async (event) => {
+    const categoryIds = miniJeopardySelection || [...document.querySelectorAll("[data-jeopardy-category]:checked")].map((input) => input.dataset.jeopardyCategory);
+    try {
+      event.currentTarget.disabled = true;
+      await api("/api/admin/minigames/jeopardy/start", { method: "POST", body: JSON.stringify({ categoryIds }) });
+      miniJeopardySelection = null;
+      jeopardyEditorOpen = false;
+      latestNotice = { message: "Jeopardy started. Pick the first clue.", kind: "success" };
       await loadDashboard();
     } catch (error) {
       latestNotice = { message: error.message, kind: "error" };
@@ -1563,13 +2087,15 @@ function renderPlayer(state) {
     document.activeElement?.closest("#profile-form")
   )) return;
   if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-form")) return;
+  if (currentView === "minigames" && selectedMiniGame === "letterjam" && document.activeElement?.closest(".letter-jam-hint-form")) return;
+  if (currentView === "minigames" && selectedMiniGame === "jeopardy" && document.activeElement?.closest("#jeopardy-editor-form")) return;
   const participant = state.participant;
   const notice = noticeHtml();
   const gameStarted = !state.canEditProfile;
   const showProfileForm = !gameStarted && (!participant.profileComplete || profileFormOpen);
   if (currentView === "minigames") {
     if (!selectedMiniGame) {
-      app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Welcome to the mini games</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Choose a game from the library.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderMiniGamesHub(state.mindGame, state.werewolf)}`;
+      app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Welcome to the mini games</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Choose a game from the library.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderMiniGamesHub(state.mindGame, state.werewolf, state.letterJamGame, state.miniJeopardy)}`;
       wireSignOut();
       wireMiniGamesHub();
       return;
@@ -1579,6 +2105,35 @@ function renderPlayer(state) {
       wireSignOut();
       wireMiniGameNavigation();
       wireWerewolfActions(false, state.werewolf);
+      return;
+    }
+    if (selectedMiniGame === "letterjam") {
+      app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Letter Jam</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Add your letter before or after the letters already on the board.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderLetterJamGame(false, state.letterJamGame, participant)}`;
+      wireSignOut();
+      wireMiniGameNavigation();
+      wireLetterJamPlayerActions(state.letterJamGame);
+      return;
+    }
+    if (selectedMiniGame === "jeopardy") {
+      if (state.miniJeopardy.setup) {
+        app.innerHTML = `${topbar("Participant")}${notice}${renderMiniJeopardySetup(false, state.miniJeopardy)}`;
+      } else {
+        app.innerHTML = `${topbar("Participant")}${notice}${renderJeopardyIntermission(false, state.miniJeopardy, true)}`;
+        document.querySelector("#jeopardy-buzz")?.addEventListener("click", async (event) => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            await api("/api/player/minigames/jeopardy/buzz", { method: "POST" });
+            latestNotice = { message: "You buzzed in! Give your answer to the admin.", kind: "success" };
+            await loadDashboard();
+          } catch (error) {
+            latestNotice = { message: error.message, kind: "error" };
+            await loadDashboard();
+          }
+        });
+      }
+      wireSignOut();
+      wireMiniGameNavigation();
       return;
     }
     app.innerHTML = `${topbar("Participant")}${notice}<section class="player-hero"><div><p class="eyebrow">Welcome to the mini games</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Your cards are private until you play them.</p></div><div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div></section>${renderMindGame(false, state.mindGame, participant)}`;
@@ -1594,13 +2149,17 @@ function renderPlayer(state) {
         });
         latestNotice = {
           message: result.result.missedNumber
-            ? `You played ${result.result.number} while ${result.result.missedNumber} was still waiting. The group lost one life; ${result.mindGame.lives} remain.${result.mindGame.status === "lost" ? " The group is out of lives and the game is over." : " Lower skipped cards were discarded."}`
+            ? result.result.gameReset
+              ? `You played ${result.result.number} while ${result.result.missedNumber} was waiting. The group ran out of lives, so a new game starts at Round 1.`
+              : result.result.restartedRound
+                ? `You played ${result.result.number} while ${result.result.missedNumber} was waiting. The group lost one life; Round ${result.result.restartedRound} restarts with fresh cards. ${result.mindGame.lives} lives remain.`
+                : `You played ${result.result.number} while ${result.result.missedNumber} was still waiting. The group lost one life; ${result.mindGame.lives} remain. Lower skipped cards were discarded.`
             : result.result.nextRound
               ? `Round ${result.result.completedRound} cleared. Round ${result.result.nextRound} starts now.`
               : result.result.completedRound
                 ? `Round ${result.result.completedRound} cleared. The group wins!`
                 : `You played ${result.result.number}.`,
-          kind: result.result.missedNumber ? result.mindGame.status === "lost" ? "error" : "notice" : "success",
+          kind: result.result.gameReset ? "notice" : result.result.missedNumber ? "notice" : "success",
         };
         await loadDashboard();
       } catch (error) {

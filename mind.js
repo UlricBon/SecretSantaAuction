@@ -26,21 +26,26 @@ function canStartMindRound(mindGame, participantCount) {
   return maxNumber - (mindGame.usedNumbers || []).length >= participantCount;
 }
 
-function dealMindRound(mindGame, participants) {
-  const nextRound = (mindGame.round || 0) + 1;
-  const maxNumber = Math.max(mindGame.maxNumber || 100, numberLimitForParticipants(participants.length));
+function dealMindRound(mindGame, participants, roundNumber = (mindGame.round || 0) + 1, { expandDeck = false } = {}) {
+  let maxNumber = Math.max(mindGame.maxNumber || 100, numberLimitForParticipants(participants.length));
   const usedNumbers = new Set(mindGame.usedNumbers || []);
+  const needed = participants.length * roundNumber;
+  if (expandDeck) {
+    const availableCount = maxNumber - usedNumbers.size;
+    if (availableCount < needed) {
+      maxNumber += Math.ceil((needed - availableCount) / 20) * 20;
+    }
+  }
   const available = [];
   for (let number = 1; number <= maxNumber; number += 1) {
     if (!usedNumbers.has(number)) available.push(number);
   }
-  const needed = participants.length * nextRound;
   if (available.length < needed) throw new Error("There are not enough unused numbers left to deal another round.");
 
   const hands = {};
   for (const participant of participants) {
     const hand = [];
-    for (let index = 0; index < nextRound; index += 1) {
+    for (let index = 0; index < roundNumber; index += 1) {
       const [number] = available.splice(randomInt(available.length), 1);
       hand.push(number);
       usedNumbers.add(number);
@@ -48,12 +53,12 @@ function dealMindRound(mindGame, participants) {
     hands[participant.id] = hand.sort((left, right) => left - right);
   }
 
-  mindGame.round = nextRound;
+  mindGame.round = roundNumber;
   mindGame.status = "active";
   mindGame.maxNumber = maxNumber;
   mindGame.usedNumbers = [...usedNumbers].sort((left, right) => left - right);
   mindGame.hands = hands;
-  return { round: nextRound, cardsPerParticipant: nextRound };
+  return { round: roundNumber, cardsPerParticipant: roundNumber };
 }
 
 function startMindRound(mindGame, participants) {
@@ -146,11 +151,16 @@ function playMindCard(mindGame, participants, participantId, number) {
     play.discardedCount = discardedCount;
     play.livesRemaining = mindGame.lives;
     if (mindGame.lives === 0) {
-      mindGame.status = "lost";
-      mindGame.roundNotice = `The group lost a life when ${play.participantName} played ${number} while ${missedNumber} was waiting. No shared lives remain. The game is over.`;
+      const notice = `The group ran out of shared lives at Round ${mindGame.round}. The game restarted at Round 1 with fresh lives.`;
+      Object.assign(mindGame, createMindGame());
+      const restart = dealMindRound(mindGame, participants, 1);
+      mindGame.roundNotice = notice;
+      play.resetToRound = restart.round;
+      play.gameReset = true;
     } else {
-      mindGame.roundNotice = `The group lost 1 life when ${play.participantName} played ${number} while ${missedNumber} was waiting. ${discardedCount} skipped lower card${discardedCount === 1 ? " was" : "s were"} discarded; ${mindGame.lives} shared life${mindGame.lives === 1 ? "" : "s"} remain.`;
-      finishRoundIfAllCardsPlayed(mindGame, participants, play);
+      const retry = dealMindRound(mindGame, participants, mindGame.round, { expandDeck: true });
+      play.restartedRound = retry.round;
+      mindGame.roundNotice = `The group lost 1 life when ${play.participantName} played ${number} while ${missedNumber} was waiting. ${discardedCount} skipped lower card${discardedCount === 1 ? " was" : "s were"} discarded. Round ${retry.round} is restarting with fresh cards; ${mindGame.lives} shared life${mindGame.lives === 1 ? "" : "s"} remain.`;
     }
   } else {
     finishRoundIfAllCardsPlayed(mindGame, participants, play);

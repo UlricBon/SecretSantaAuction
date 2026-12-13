@@ -3,7 +3,7 @@ const http = require("node:http");
 const path = require("node:path");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
-const { randomBytes } = require("node:crypto");
+const { randomBytes, timingSafeEqual } = require("node:crypto");
 const {
   GameError,
   ROUND_TWO_NO_BID_TIMEOUT_MS,
@@ -30,8 +30,26 @@ const {
   startRoundTwo,
   updateParticipantProfile,
 } = require("./game");
-const { JEOPARDY_CATEGORIES, JEOPARDY_QUESTIONS, createJeopardyState } = require("./jeopardy");
+const {
+  JEOPARDY_CATEGORIES,
+  JEOPARDY_QUESTIONS,
+  createJeopardyState,
+  createMiniJeopardyGame,
+  normalizeJeopardyCategories,
+} = require("./jeopardy");
 const { canStartMindRound, createMindGame, playMindCard, startMindRound, useMindShuriken } = require("./mind");
+const {
+  beginLetterJamRound,
+  createLetterJamGame,
+  getRandomLetterJamWord,
+  isBuiltInLetterJamWord,
+  letterJamSnapshot,
+  playLetterJamCard,
+  previewLetterJamPlay,
+  requiredLetterJamLength,
+  startLetterJamRound,
+  submitLetterJamHint,
+} = require("./letterjam");
 const {
   DISCUSSION_DURATION_MS,
   advanceNightStep,
@@ -49,12 +67,15 @@ const PORT = Number.parseInt(process.env.PORT || "3000", 10);
 const APP_DIRECTORY = process.pkg ? path.dirname(process.execPath) : __dirname;
 const DATA_DIRECTORY = process.env.DATA_DIR || path.join(APP_DIRECTORY, "data");
 const GAME_FILE = path.join(DATA_DIRECTORY, "game.json");
+const ADMIN_CODE_FILE = path.join(DATA_DIRECTORY, "admin-code.txt");
 const STARTUP_LOG = path.join(APP_DIRECTORY, "startup.log");
 const PUBLIC_DIRECTORY = path.join(__dirname, "public");
 const sessions = new Map();
 let game;
+let adminAccessCode = "";
 let auctioneerAutoAwardTimer = null;
 let werewolfDiscussionTimer = null;
+const dictionaryWordCache = new Map();
 
 function writeStartupLog(message) {
   try {
@@ -129,6 +150,16 @@ function loadGame() {
       );
       saveGame(parsed);
     }
+    if (!parsed.miniJeopardy || !Array.isArray(parsed.miniJeopardy.categories)) {
+      parsed.miniJeopardy = createMiniJeopardyGame(
+        parsed.participants.map((participant) => participant.id),
+        parsed.participants.find((participant) => participant.isJeopardyHost)?.id || null,
+      );
+      saveGame(parsed);
+    } else if (!parsed.miniJeopardy.phase) {
+      parsed.miniJeopardy = { ...createMiniJeopardyGame(parsed.participants.map((participant) => participant.id)), ...parsed.miniJeopardy, phase: "setup" };
+      saveGame(parsed);
+    }
     if (!parsed.mindGame || !Array.isArray(parsed.mindGame.usedNumbers) ||
       !parsed.mindGame.hands || !Array.isArray(parsed.mindGame.plays)) {
       parsed.mindGame = createMindGame();
@@ -164,6 +195,10 @@ function loadGame() {
       }
       if (werewolfMigrated) saveGame(parsed);
     }
+    if (!parsed.letterJamGame) {
+      parsed.letterJamGame = createLetterJamGame();
+      saveGame(parsed);
+    }
     let hostFlagMigrated = false;
     for (const participant of parsed.participants) {
       if (participant.isJeopardyHost === undefined) {
@@ -183,6 +218,27 @@ function loadGame() {
   const initialGame = createGame();
   saveGame(initialGame);
   return initialGame;
+}
+
+function loadAdminAccessCode() {
+  const configuredCode = process.env.ADMIN_ACCESS_CODE?.trim();
+  if (configuredCode) return configuredCode;
+
+  fs.mkdirSync(DATA_DIRECTORY, { recursive: true });
+  if (fs.existsSync(ADMIN_CODE_FILE)) {
+    const savedCode = fs.readFileSync(ADMIN_CODE_FILE, "utf8").trim();
+    if (savedCode) return savedCode;
+  }
+
+  const generatedCode = randomBytes(6).toString("hex").toUpperCase();
+  fs.writeFileSync(ADMIN_CODE_FILE, `${generatedCode}\n`, { encoding: "utf8", mode: 0o600 });
+  return generatedCode;
+}
+
+function matchesAdminCode(candidate) {
+  const submitted = Buffer.from(candidate.toUpperCase());
+  const expected = Buffer.from(adminAccessCode.toUpperCase());
+  return submitted.length === expected.length && timingSafeEqual(submitted, expected);
 }
 
 function jsonResponse(response, statusCode, payload) {
@@ -229,10 +285,10 @@ async function generateWerewolfNarration(text, style) {
     throw new GameError("Gemini narration needs GEMINI_API_KEY set on the host computer.", 503);
   }
   const delivery = style === "dramatic"
-    ? "Read this Werewolf game narration in a deep, gravelly voice with cinematic suspense, deliberate pacing, and dramatic emphasis. Pause before reveals. Stay clear and never shout."
+    ? "Use Algenib. Speak with restrained cinematic suspense; pause briefly before reveals. Never shout."
     : style === "mixed"
-      ? "Read the night outcome first in a deep, gravelly voice with cinematic suspense and a brief pause before revealing names. When you reach the morning discussion instructions, shift to a calm, clear, steady delivery. Do not shout."
-      : "Read this Werewolf role prompt in a deep, gravelly voice with a calm, warm, composed, steady pace. Clearly announce each instruction without sounding urgent.";
+      ? "Use Algenib. Speak the outcome with restrained suspense, then the instructions calmly and clearly. Never shout."
+      : "Use Algenib. Speak calmly, clearly, and steadily. Never shout.";
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
   try {
@@ -311,6 +367,77 @@ function updateGame(operation) {
   return result;
 }
 
+async function isDictionaryWord(word) {
+  if (dictionaryWordCache.has(word)) return dictionaryWordCache.get(word);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (response.status === 404) {
+      dictionaryWordCache.set(word, false);
+      return false;
+    }
+    if (!response.ok) throw new Error(`Dictionary service returned HTTP ${response.status}.`);
+    const data = await response.json();
+    const valid = Array.isArray(data) && data.length > 0;
+    dictionaryWordCache.set(word, valid);
+    if (dictionaryWordCache.size > 500) dictionaryWordCache.delete(dictionaryWordCache.keys().next().value);
+    return valid;
+  } catch (error) {
+    throw new GameError(`Could not check the dictionary right now. Check the host's internet connection and try again. ${error.message}`, 503);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function randomDictionaryWord(length) {
+  const fetchCandidates = async (query) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(`https://random-word-api.herokuapp.com/word?${query}&length=${length}`, {
+        signal: controller.signal,
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error(`Random word service returned HTTP ${response.status}.`);
+      const data = await response.json();
+      return Array.isArray(data)
+        ? data.filter((word) => typeof word === "string" && new RegExp(`^[a-z]{${length}}$`, "i").test(word))
+        : [];
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  let candidates = [];
+  try {
+    candidates = await fetchCandidates("number=5&diff=1");
+  } catch (error) {
+    console.warn(`Random word service unavailable; using the built-in word list. ${error.message}`);
+  }
+  if (!candidates.length) {
+    try {
+      candidates = await fetchCandidates("number=12");
+    } catch (error) {
+      console.warn(`Random word service unavailable; using the built-in word list. ${error.message}`);
+    }
+  }
+  for (const candidate of candidates) {
+    const word = candidate.toLowerCase();
+    try {
+      if (await isDictionaryWord(word)) return word;
+    } catch (error) {
+      console.warn(`Dictionary service unavailable; using the built-in word list. ${error.message}`);
+      break;
+    }
+  }
+  const fallback = getRandomLetterJamWord(length);
+  if (fallback) return fallback;
+  throw new GameError(`No random word is available with ${length} letters. Please try another round length.`, 503);
+}
+
 function scheduleAuctioneerAutoAward() {
   if (auctioneerAutoAwardTimer) {
     clearTimeout(auctioneerAutoAwardTimer);
@@ -386,10 +513,7 @@ function getSession(request, requiredRole) {
   if (requiredRole === "admin") {
     const remoteAddress = request.socket.remoteAddress || "";
     const isLocalRequest = remoteAddress === "::1" || remoteAddress === "127.0.0.1" || remoteAddress.startsWith("::ffff:127.");
-    if (!isLocalRequest) {
-      throw new GameError("Host controls are only available on the computer running the app.", 403);
-    }
-    return { role: "admin" };
+    if (isLocalRequest) return { role: "admin" };
   }
   const authorization = request.headers.authorization || "";
   const token = authorization.startsWith("Bearer ")
@@ -397,7 +521,7 @@ function getSession(request, requiredRole) {
     : "";
   const session = sessions.get(token);
   if (!session || (requiredRole && session.role !== requiredRole)) {
-    throw new GameError("Please sign in again.", 401);
+    throw new GameError(requiredRole === "admin" ? "Sign in with the admin access code to use host controls." : "Please sign in again.", 401);
   }
   return session;
 }
@@ -444,17 +568,47 @@ function giftSummary(giftId, includeOwnerName = true) {
   return gift;
 }
 
-function jeopardySnapshot(forAdmin, participantId = null) {
-  const state = game.jeopardy || createJeopardyState(game.participants.map((participant) => participant.id));
-  const activeQuestion = JEOPARDY_QUESTIONS.find((question) => question.id === state.activeQuestionId) || null;
+function jeopardySnapshot(forAdmin, participantId = null, miniGame = false) {
+  const mini = miniGame ? game.miniJeopardy || createMiniJeopardyGame(game.participants.map((participant) => participant.id)) : null;
+  const state = mini || game.jeopardy || createJeopardyState(game.participants.map((participant) => participant.id));
+  const questionBank = mini ? mini.categories.flatMap((category) => category.questions.map((question) => ({ ...question, categoryId: category.id }))) : JEOPARDY_QUESTIONS;
+  const categories = mini
+    ? mini.phase === "active"
+      ? mini.categories.filter((category) => mini.selectedCategoryIds.includes(category.id))
+      : mini.categories
+    : JEOPARDY_CATEGORIES;
+  const activeQuestion = questionBank.find((question) => question.id === state.activeQuestionId) || null;
   const participantName = (id) => game.participants.find((participant) => participant.id === id)?.name || "Participant";
+  const scores = game.participants
+    .map((participant) => ({ id: participant.id, name: participant.name, score: state.scores[participant.id] || 0 }))
+    .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name));
+  if (miniGame && mini.phase !== "active") {
+    return {
+      setup: true,
+      phase: mini.phase,
+      categories: categories.map((category) => ({
+        id: category.id,
+        name: category.name,
+        questions: forAdmin
+          ? category.questions.map((question) => ({ ...question }))
+          : category.questions.map(({ id, value }) => ({ id, value })),
+      })),
+      selectedCategoryIds: mini.selectedCategoryIds || [],
+      hostParticipantId: mini.hostParticipantId,
+      hostName: mini.hostParticipantId ? participantName(mini.hostParticipantId) : null,
+      isHost: participantId !== null && participantId === mini.hostParticipantId,
+      scores,
+    };
+  }
   const canBuzz = Boolean(
     activeQuestion && !state.buzzedParticipantId &&
     state.status === "clue" && participantId !== state.hostParticipantId &&
     !state.triedParticipantIds.includes(participantId),
   );
   return {
-    categories: JEOPARDY_CATEGORIES.map((category) => ({
+    setup: false,
+    phase: mini?.phase || "intermission",
+    categories: categories.map((category) => ({
       id: category.id,
       name: category.name,
       questions: category.questions.map(({ id, value }) => ({
@@ -464,9 +618,7 @@ function jeopardySnapshot(forAdmin, participantId = null) {
         active: state.activeQuestionId === id,
       })),
     })),
-    scores: game.participants
-      .map((participant) => ({ id: participant.id, name: participant.name, score: state.scores[participant.id] || 0 }))
-      .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name)),
+    scores,
     status: state.status,
     bonusAnswerOpen: state.status === "bonus_clue" && Boolean(state.responderId),
     hostParticipantId: state.hostParticipantId,
@@ -474,7 +626,7 @@ function jeopardySnapshot(forAdmin, participantId = null) {
     isHost: participantId !== null && participantId === state.hostParticipantId,
     activeQuestion: activeQuestion ? {
       id: activeQuestion.id,
-      categoryName: JEOPARDY_CATEGORIES.find((category) => category.id === activeQuestion.categoryId)?.name || "Category",
+      categoryName: categories.find((category) => category.id === activeQuestion.categoryId)?.name || "Category",
       value: activeQuestion.value,
       clue: state.status === "bonus_clue" || state.status === "bonus_done" ? activeQuestion.bonusClue || activeQuestion.clue : activeQuestion.clue,
       answer: forAdmin && state.lastResult?.questionId === activeQuestion.id &&
@@ -483,11 +635,12 @@ function jeopardySnapshot(forAdmin, participantId = null) {
         ? state.lastResult.answer
         : undefined,
       hasBonus: Boolean(activeQuestion.bonusClue),
+      media: forAdmin && state.lastResult?.questionId === activeQuestion.id && state.lastResult.phase === (state.status === "bonus_clue" ? "bonus" : "clue") ? state.lastResult.media || null : null,
     } : null,
     buzzedParticipantName: state.buzzedParticipantId ? participantName(state.buzzedParticipantId) : null,
     responderName: state.responderId ? participantName(state.responderId) : null,
     answerReveal: state.lastResult &&
-      (!activeQuestion || forAdmin && (state.lastResult.correct || state.lastResult.phase === "bonus")) ? {
+      (!activeQuestion || state.lastResult.correct || state.lastResult.phase === "bonus") ? {
       answer: state.lastResult.answer,
       participantName: participantName(state.lastResult.participantId),
       correct: state.lastResult.correct,
@@ -497,15 +650,20 @@ function jeopardySnapshot(forAdmin, participantId = null) {
       penaltyParticipantNames: (state.lastResult.penaltyParticipantIds || [])
         .map((id) => participantName(id)),
       penaltyPoints: state.lastResult.penaltyPoints || 0,
+      media: state.lastResult.media || null,
     } : null,
     canBuzz,
     triedParticipantIds: state.triedParticipantIds,
-    remainingQuestionCount: JEOPARDY_QUESTIONS.length - state.usedQuestionIds.length,
+    remainingQuestionCount: questionBank.filter((question) => categories.some((category) => category.id === question.categoryId)).length - state.usedQuestionIds.length,
   };
 }
 
-function getActiveJeopardyQuestion(candidate) {
-  return JEOPARDY_QUESTIONS.find((question) => question.id === candidate.jeopardy?.activeQuestionId) || null;
+function getActiveJeopardyQuestion(candidate, miniGame = false) {
+  const state = miniGame ? candidate.miniJeopardy : candidate.jeopardy;
+  const questions = miniGame
+    ? state.categories.filter((category) => state.selectedCategoryIds.includes(category.id)).flatMap((category) => category.questions)
+    : JEOPARDY_QUESTIONS;
+  return questions.find((question) => question.id === state?.activeQuestionId) || null;
 }
 
 function finishJeopardyQuestion(state, questionId, outcome) {
@@ -518,8 +676,8 @@ function finishJeopardyQuestion(state, questionId, outcome) {
   state.lastOutcome = outcome;
 }
 
-function awardJeopardyHost(candidate, question, phase, penaltyParticipantIds = [], penaltyPoints = question.value, awardedPoints = question.value) {
-  const state = candidate.jeopardy;
+function awardJeopardyHost(candidate, question, phase, penaltyParticipantIds = [], penaltyPoints = question.value, awardedPoints = question.value, miniGame = false) {
+  const state = miniGame ? candidate.miniJeopardy : candidate.jeopardy;
   const host = candidate.participants.find((participant) => participant.id === state.hostParticipantId);
   if (!host) return false;
   host.balance += awardedPoints;
@@ -535,6 +693,7 @@ function awardJeopardyHost(candidate, question, phase, penaltyParticipantIds = [
     questionValue: question.value,
     penaltyParticipantIds,
     penaltyPoints: penaltyParticipantIds.length ? penaltyPoints : 0,
+    media: question.media || null,
   };
   return true;
 }
@@ -684,7 +843,9 @@ function adminState() {
     gamePhase: getGamePhase(game),
     jeopardyIntermission: Boolean(game.jeopardyIntermission),
     jeopardy: game.jeopardyIntermission ? jeopardySnapshot(true) : null,
+    miniJeopardy: jeopardySnapshot(true, null, true),
     mindGame: mindGameSnapshot(),
+    letterJamGame: letterJamSnapshot(game.letterJamGame || createLetterJamGame(), game.participants, null, true),
     werewolf: snapshotWerewolf(game.werewolf, game.participants, { isAdmin: true }),
     gameComplete: isGameComplete(game),
     nextAuctionKind: getNextAuctionKind(game),
@@ -770,7 +931,9 @@ function playerState(session) {
     gamePhase: getGamePhase(game),
     jeopardyIntermission: Boolean(game.jeopardyIntermission),
     jeopardy: game.jeopardyIntermission ? jeopardySnapshot(false, participant.id) : null,
+    miniJeopardy: jeopardySnapshot(false, participant.id, true),
     mindGame: mindGameSnapshot(participant.id),
+    letterJamGame: letterJamSnapshot(game.letterJamGame || createLetterJamGame(), game.participants, participant.id, false),
     werewolf: snapshotWerewolf(game.werewolf, game.participants, { participantId: participant.id }),
     receivedGift: getGamePhase(game) === 2 && participant.wonGiftId
       ? giftSummary(participant.wonGiftId)
@@ -856,6 +1019,11 @@ function mindGameSnapshot(participantId = null) {
   };
 }
 
+function letterJamGameSnapshot(participantId = null, isAdmin = false) {
+  const state = game.letterJamGame || createLetterJamGame();
+  return letterJamSnapshot(state, game.participants, participantId, isAdmin);
+}
+
 function createSession(role, participantId = null) {
   const token = randomBytes(32).toString("hex");
   sessions.set(token, { role, participantId });
@@ -864,6 +1032,14 @@ function createSession(role, participantId = null) {
 
 async function handleApi(request, response, url) {
   const { pathname } = url;
+  if (request.method === "POST" && pathname === "/api/login/admin") {
+    const body = await readJson(request);
+    const code = typeof body.code === "string" ? body.code.trim() : "";
+    if (!matchesAdminCode(code)) throw new GameError("The admin access code is incorrect.", 401);
+    jsonResponse(response, 200, { token: createSession("admin"), role: "admin" });
+    return;
+  }
+
   if (request.method === "POST" && pathname === "/api/login/participant") {
     const body = await readJson(request);
     const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -911,6 +1087,77 @@ async function handleApi(request, response, url) {
       candidate.mindGame = createMindGame();
     });
     jsonResponse(response, 200, { mindGame: mindGameSnapshot() });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/letter-jam/start-round" && request.method === "POST") {
+    getSession(request, "admin");
+    const round = (game.letterJamGame?.round || 0) + 1;
+    if (game.participants.length < 2) throw new GameError("At least two participants are needed to play Letter Jam.");
+    const wordLength = requiredLetterJamLength(round, game.participants.length);
+    const sourceWord = await randomDictionaryWord(wordLength);
+    const result = updateGame((candidate) => {
+      try {
+        return startLetterJamRound(candidate.letterJamGame, candidate.participants, sourceWord);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, letterJamGame: letterJamGameSnapshot(null, true) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/letter-jam/begin-round" && request.method === "POST") {
+    getSession(request, "admin");
+    const result = updateGame((candidate) => {
+      try { return beginLetterJamRound(candidate.letterJamGame); }
+      catch (error) { throw new GameError(error.message); }
+    });
+    jsonResponse(response, 200, { result, letterJamGame: letterJamGameSnapshot(null, true) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/letter-jam/reset" && request.method === "POST") {
+    getSession(request, "admin");
+    updateGame((candidate) => { candidate.letterJamGame = createLetterJamGame(); });
+    jsonResponse(response, 200, { letterJamGame: letterJamGameSnapshot(null, true) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/jeopardy/categories" && request.method === "PUT") {
+    getSession(request, "admin");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      if (candidate.miniJeopardy.phase === "active") throw new GameError("Finish or reset the current Jeopardy game before editing its categories.");
+      try { candidate.miniJeopardy.categories = normalizeJeopardyCategories(body.categories); }
+      catch (error) { throw new GameError(error.message); }
+      return { categoryCount: candidate.miniJeopardy.categories.length };
+    });
+    jsonResponse(response, 200, { result, miniJeopardy: jeopardySnapshot(true, null, true) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/jeopardy/start" && request.method === "POST") {
+    getSession(request, "admin");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      const mini = candidate.miniJeopardy;
+      if (mini.phase === "active") throw new GameError("A Jeopardy game is already active.");
+      const selected = [...new Set(Array.isArray(body.categoryIds) ? body.categoryIds : [])];
+      if (selected.length !== 5 || selected.some((id) => !mini.categories.some((category) => category.id === id))) {
+        throw new GameError("Choose exactly five categories to start Jeopardy.");
+      }
+      const fresh = createJeopardyState(candidate.participants.map((participant) => participant.id), mini.hostParticipantId);
+      Object.assign(mini, fresh, { phase: "active", selectedCategoryIds: selected });
+      return { started: true };
+    });
+    jsonResponse(response, 200, { result, miniJeopardy: jeopardySnapshot(true, null, true) });
+    return;
+  }
+  if (pathname === "/api/admin/minigames/jeopardy/reset" && request.method === "POST") {
+    getSession(request, "admin");
+    updateGame((candidate) => {
+      const current = candidate.miniJeopardy;
+      const fresh = createMiniJeopardyGame(candidate.participants.map((participant) => participant.id), current.hostParticipantId);
+      fresh.categories = current.categories;
+      candidate.miniJeopardy = fresh;
+    });
+    jsonResponse(response, 200, { miniJeopardy: jeopardySnapshot(true, null, true) });
     return;
   }
   if (pathname === "/api/admin/minigames/werewolf/discussion/start" && request.method === "POST") {
@@ -1016,28 +1263,33 @@ async function handleApi(request, response, url) {
     jsonResponse(response, 200, { ok: true });
     return;
   }
-  if (pathname.startsWith("/api/admin/jeopardy/") && request.method === "POST") {
+  if ((pathname.startsWith("/api/admin/jeopardy/") || pathname.startsWith("/api/admin/minigames/jeopardy/")) && request.method === "POST") {
     getSession(request, "admin");
-    if (!game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
+    const miniGame = pathname.startsWith("/api/admin/minigames/jeopardy/");
+    if (miniGame ? game.miniJeopardy?.phase !== "active" : !game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
     const body = await readJson(request);
-    const action = pathname.slice("/api/admin/jeopardy/".length);
+    const actionPrefix = miniGame ? "/api/admin/minigames/jeopardy/" : "/api/admin/jeopardy/";
+    const action = pathname.slice(actionPrefix.length);
     const result = updateGame((candidate) => {
-      const state = candidate.jeopardy;
+      const state = miniGame ? candidate.miniJeopardy : candidate.jeopardy;
       if (action === "select") {
-        const question = JEOPARDY_QUESTIONS.find((entry) => entry.id === body.questionId);
-        if (!question) throw new GameError("Choose a question from the board.");
+        const questions = miniGame
+          ? state.categories.filter((category) => state.selectedCategoryIds.includes(category.id)).flatMap((category) => category.questions)
+          : JEOPARDY_QUESTIONS;
+        const selectedQuestion = questions.find((entry) => entry.id === body.questionId);
+        if (!selectedQuestion) throw new GameError("Choose a question from the board.");
         if (state.status !== "board" || state.activeQuestionId) throw new GameError("Finish the current question first.");
-        if (state.usedQuestionIds.includes(question.id)) throw new GameError("That question has already been played.");
-        state.activeQuestionId = question.id;
+        if (state.usedQuestionIds.includes(selectedQuestion.id)) throw new GameError("That question has already been played.");
+        state.activeQuestionId = selectedQuestion.id;
         state.status = "clue";
         state.buzzedParticipantId = null;
         state.triedParticipantIds = [];
         state.responderId = null;
         state.lastResult = null;
-        return question;
+        return selectedQuestion;
       }
       if (action === "judge") {
-        const question = getActiveJeopardyQuestion(candidate);
+        const question = getActiveJeopardyQuestion(candidate, miniGame);
         if (!question || !["clue", "bonus_clue"].includes(state.status) ||
           (state.status === "clue" && !state.buzzedParticipantId) ||
           (state.status === "bonus_clue" && !state.responderId)) {
@@ -1050,7 +1302,7 @@ async function handleApi(request, response, url) {
           const points = isBonusQuestion ? question.value * 2 : question.value;
           state.scores[answererId] = (state.scores[answererId] || 0) + points;
           candidate.participants.find((participant) => participant.id === answererId).balance += points;
-          state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: true, points, questionValue: question.value };
+          state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: true, points, questionValue: question.value, media: question.media || null };
           if (state.status === "clue" && question.bonusClue) {
             state.responderId = answererId;
             state.status = "bonus_ready";
@@ -1063,24 +1315,24 @@ async function handleApi(request, response, url) {
         const points = isBonusQuestion ? question.value * 2 : question.value;
         state.scores[answererId] = (state.scores[answererId] || 0) - points;
         candidate.participants.find((participant) => participant.id === answererId).balance -= points;
-        state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: false, points: -points, questionValue: question.value };
+        state.lastResult = { questionId: question.id, phase: isBonusQuestion ? "bonus" : "clue", answer, participantId: answererId, correct: false, points: -points, questionValue: question.value, media: question.media || null };
         if (state.status === "bonus_clue") {
-          awardJeopardyHost(candidate, question, "bonus", [answererId], points, points);
+          awardJeopardyHost(candidate, question, "bonus", [answererId], points, points, miniGame);
           finishJeopardyQuestion(state, question.id, "bonus_missed");
           return { correct: false, bonusAvailable: false, points: 0 };
         }
         state.triedParticipantIds.push(answererId);
         state.buzzedParticipantId = null;
         if (!candidate.participants.some((participant) =>
-          participant.id !== state.hostParticipantId &&
+            participant.id !== state.hostParticipantId &&
           !state.triedParticipantIds.includes(participant.id))) {
-          awardJeopardyHost(candidate, question, "clue", state.triedParticipantIds);
+          awardJeopardyHost(candidate, question, "clue", state.triedParticipantIds, question.value, question.value, miniGame);
           finishJeopardyQuestion(state, question.id, "no_more_buzzers");
         }
         return { correct: false, bonusAvailable: false, points: 0 };
       }
       if (action === "bonus") {
-        const question = getActiveJeopardyQuestion(candidate);
+        const question = getActiveJeopardyQuestion(candidate, miniGame);
         if (!question?.bonusClue || state.status !== "bonus_ready" || !state.responderId) {
           throw new GameError("No bonus question is ready.");
         }
@@ -1091,33 +1343,36 @@ async function handleApi(request, response, url) {
         return { ok: true, rolledBackPoints: question.value };
       }
       if (action === "skip-bonus") {
-        const question = getActiveJeopardyQuestion(candidate);
+        const question = getActiveJeopardyQuestion(candidate, miniGame);
         if (!question?.bonusClue || state.status !== "bonus_ready") {
           throw new GameError("There is no bonus question to skip.");
         }
-        awardJeopardyHost(candidate, question, "bonus");
+        awardJeopardyHost(candidate, question, "bonus", [], question.value, question.value, miniGame);
         finishJeopardyQuestion(state, question.id, "bonus_skipped");
         return { ok: true };
       }
       if (action === "skip") {
-        const question = getActiveJeopardyQuestion(candidate);
+        const question = getActiveJeopardyQuestion(candidate, miniGame);
         if (!question || state.buzzedParticipantId) throw new GameError("Clear the current answer before skipping this clue.");
         if (state.status === "bonus_clue") throw new GameError("The revealed bonus question must be judged, not skipped.");
-        awardJeopardyHost(candidate, question, "clue");
+        awardJeopardyHost(candidate, question, "clue", [], question.value, question.value, miniGame);
         finishJeopardyQuestion(state, question.id, "skipped");
         return { ok: true };
       }
       throw new GameError("Unknown Jeopardy action.", 404);
     });
-    jsonResponse(response, 200, { result, jeopardy: jeopardySnapshot(true) });
+    jsonResponse(response, 200, miniGame
+      ? { result, miniJeopardy: jeopardySnapshot(true, null, true) }
+      : { result, jeopardy: jeopardySnapshot(true) });
     return;
   }
-  if (pathname === "/api/player/jeopardy/buzz" && request.method === "POST") {
+  if ((pathname === "/api/player/jeopardy/buzz" || pathname === "/api/player/minigames/jeopardy/buzz") && request.method === "POST") {
     const session = getSession(request, "participant");
-    if (!game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
+    const miniGame = pathname === "/api/player/minigames/jeopardy/buzz";
+    if (miniGame ? game.miniJeopardy?.phase !== "active" : !game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
     updateGame((candidate) => {
-      const state = candidate.jeopardy;
-      if (!["clue", "bonus_clue"].includes(state.status) || !getActiveJeopardyQuestion(candidate)) {
+      const state = miniGame ? candidate.miniJeopardy : candidate.jeopardy;
+      if (!["clue", "bonus_clue"].includes(state.status) || !getActiveJeopardyQuestion(candidate, miniGame)) {
         throw new GameError("There is no open Jeopardy clue to buzz in on.");
       }
       if (state.status === "bonus_clue") {
@@ -1164,6 +1419,45 @@ async function handleApi(request, response, url) {
       }
     });
     jsonResponse(response, 200, { result, mindGame: mindGameSnapshot(session.participantId) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/letter-jam/play" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const currentGame = game.letterJamGame || createLetterJamGame();
+    let preview;
+    try {
+      preview = previewLetterJamPlay(currentGame, session.participantId, body.cardId, body.position);
+    } catch (error) {
+      throw new GameError(error.message);
+    }
+    let resultIsWord = null;
+    if (preview.completesWord) {
+      try {
+        resultIsWord = (await isDictionaryWord(preview.word)) || isBuiltInLetterJamWord(preview.word);
+      } catch {
+        resultIsWord = isBuiltInLetterJamWord(preview.word);
+      }
+    }
+    const result = updateGame((candidate) => {
+      try {
+        if (candidate.letterJamGame.revision !== preview.revision) throw new Error("The board changed while the dictionary was checking. Please choose your letter and position again.");
+        return playLetterJamCard(candidate.letterJamGame, candidate.participants, session.participantId, body.cardId, body.position, resultIsWord);
+      } catch (error) {
+        throw new GameError(error.message);
+      }
+    });
+    jsonResponse(response, 200, { result, letterJamGame: letterJamGameSnapshot(session.participantId, false) });
+    return;
+  }
+  if (pathname === "/api/player/minigames/letter-jam/hint" && request.method === "POST") {
+    const session = getSession(request, "participant");
+    const body = await readJson(request);
+    const result = updateGame((candidate) => {
+      try { return submitLetterJamHint(candidate.letterJamGame, session.participantId, body.hint); }
+      catch (error) { throw new GameError(error.message); }
+    });
+    jsonResponse(response, 200, { result, letterJamGame: letterJamGameSnapshot(session.participantId, false) });
     return;
   }
   if (pathname === "/api/player/minigames/werewolf/action" && request.method === "POST") {
@@ -1321,7 +1615,9 @@ async function handleApi(request, response, url) {
 }
 
 function serveStatic(request, response, url) {
-  const requestedPath = url.pathname === "/" ? "/index.html" : url.pathname;
+  const requestedPath = ["/", "/admin", "/admin/"].includes(url.pathname)
+    ? "/index.html"
+    : url.pathname;
   const normalizedPath = path.normalize(requestedPath).replace(/^(\.\.[\\/])+/, "");
   const filePath = path.join(PUBLIC_DIRECTORY, normalizedPath);
   if (!filePath.startsWith(PUBLIC_DIRECTORY + path.sep)) {
@@ -1376,6 +1672,7 @@ function handleRequest(request, response) {
 
 writeStartupLog(`Starting app (packaged=${Boolean(process.pkg)}, port=${PORT}, data=${DATA_DIRECTORY}).`);
 game = loadGame();
+adminAccessCode = loadAdminAccessCode();
 scheduleAuctioneerAutoAward();
 scheduleWerewolfDiscussionTimer();
 const server = http.createServer(handleRequest);
@@ -1386,6 +1683,7 @@ server.on("error", (error) => {
 server.listen(PORT, "0.0.0.0", () => {
   writeStartupLog(`Listening on port ${PORT}.`);
   console.log(`Secret Santa Auction is running on http://localhost:${PORT}`);
+  console.log(`Admin access code: ${adminAccessCode}`);
   console.log("Friends on the same Wi-Fi can use this computer's local network address.");
   if (process.pkg && process.platform === "win32") {
     const browser = spawn(
