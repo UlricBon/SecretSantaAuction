@@ -325,13 +325,14 @@ async function generateWerewolfNarration(text, style) {
 }
 
 function readJson(request) {
+  const maxBodyBytes = 1_048_576;
   return new Promise((resolve, reject) => {
     let body = "";
     request.setEncoding("utf8");
     request.on("data", (chunk) => {
       body += chunk;
-      if (Buffer.byteLength(body, "utf8") > 16_384) {
-        reject(new GameError("Request body is too large.", 413));
+      if (Buffer.byteLength(body, "utf8") > maxBodyBytes) {
+        reject(new GameError("Request body is too large (maximum 1 MiB).", 413));
         request.destroy();
       }
     });
@@ -526,6 +527,19 @@ function getSession(request, requiredRole) {
   return session;
 }
 
+function requireJeopardyController(request, miniGame = false) {
+  try {
+    return getSession(request, "admin");
+  } catch (adminError) {
+    const session = getSession(request);
+    const state = miniGame ? game.miniJeopardy : game.jeopardy;
+    if (session.role !== "participant" || session.participantId !== state?.hostParticipantId) {
+      throw adminError;
+    }
+    return session;
+  }
+}
+
 function participantSummary(participant) {
   return {
     id: participant.id,
@@ -650,7 +664,7 @@ function jeopardySnapshot(forAdmin, participantId = null, miniGame = false) {
       penaltyParticipantNames: (state.lastResult.penaltyParticipantIds || [])
         .map((id) => participantName(id)),
       penaltyPoints: state.lastResult.penaltyPoints || 0,
-      media: state.lastResult.media || null,
+      media: forAdmin ? state.lastResult.media || null : null,
     } : null,
     canBuzz,
     triedParticipantIds: state.triedParticipantIds,
@@ -1150,7 +1164,7 @@ async function handleApi(request, response, url) {
     return;
   }
   if (pathname === "/api/admin/minigames/jeopardy/reset" && request.method === "POST") {
-    getSession(request, "admin");
+    requireJeopardyController(request, true);
     updateGame((candidate) => {
       const current = candidate.miniJeopardy;
       const fresh = createMiniJeopardyGame(candidate.participants.map((participant) => participant.id), current.hostParticipantId);
@@ -1255,7 +1269,7 @@ async function handleApi(request, response, url) {
     return;
   }
   if (pathname === "/api/admin/game/jeopardy/continue" && request.method === "POST") {
-    getSession(request, "admin");
+    requireJeopardyController(request);
     if (game.jeopardy?.activeQuestionId) {
       throw new GameError("Finish the active Jeopardy question before starting Round 2.");
     }
@@ -1264,8 +1278,8 @@ async function handleApi(request, response, url) {
     return;
   }
   if ((pathname.startsWith("/api/admin/jeopardy/") || pathname.startsWith("/api/admin/minigames/jeopardy/")) && request.method === "POST") {
-    getSession(request, "admin");
     const miniGame = pathname.startsWith("/api/admin/minigames/jeopardy/");
+    requireJeopardyController(request, miniGame);
     if (miniGame ? game.miniJeopardy?.phase !== "active" : !game.jeopardyIntermission) throw new GameError("Jeopardy is not active.");
     const body = await readJson(request);
     const actionPrefix = miniGame ? "/api/admin/minigames/jeopardy/" : "/api/admin/jeopardy/";

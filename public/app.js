@@ -24,6 +24,7 @@ let letterJamHintSubmitting = false;
 let jeopardyEditorOpen = false;
 let jeopardyEditingCategoryId = null;
 let jeopardyEditingCategoryDraft = null;
+let lastJeopardySnapshot = null;
 let miniJeopardySelection = null;
 let lastAnimatedMindPlayId = null;
 let werewolfAutomationKey = null;
@@ -694,7 +695,7 @@ function youtubeEmbedMarkup(value) {
       videoId = url.searchParams.get("v") || url.pathname.match(/^\/(?:embed|shorts|live)\/([^/?]+)/)?.[1] || "";
     }
     if (/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
-      return `<iframe class="jeopardy-youtube-embed" src="https://www.youtube-nocookie.com/embed/${videoId}?rel=0" title="Jeopardy answer reveal" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`;
+      return `<iframe class="jeopardy-youtube-embed" src="https://www.youtube-nocookie.com/embed/${videoId}?rel=0&autoplay=1&playsinline=1" title="Jeopardy answer reveal" allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>`;
     }
   } catch {}
   return "";
@@ -707,29 +708,30 @@ function renderJeopardyMedia(media) {
     const youtubeEmbed = youtubeEmbedMarkup(media.url);
     if (youtubeEmbed) return youtubeEmbed;
     if (media.type === "audio") return `<audio class="jeopardy-reveal-audio" src="${escapeHtml(media.url)}" controls></audio>`;
-    return `<video class="jeopardy-reveal-media" src="${escapeHtml(media.url)}" controls playsinline></video>`;
+    return `<video class="jeopardy-reveal-media" src="${escapeHtml(media.url)}" controls autoplay playsinline></video>`;
   }
   return "";
 }
 
-function renderJeopardyIntermission(isAdmin, jeopardy, miniGame = false) {
+function renderJeopardyIntermission(isAdmin, jeopardy, miniGame = false, hostControls = false) {
+  const canControl = isAdmin || hostControls;
   const question = jeopardy?.activeQuestion;
   const answerReveal = jeopardy?.answerReveal;
-  const bonusJudgementButtons = isAdmin && (jeopardy?.bonusAnswerOpen || jeopardy?.status === "bonus_clue")
+  const bonusJudgementButtons = canControl && (jeopardy?.bonusAnswerOpen || jeopardy?.status === "bonus_clue")
     ? `<div class="jeopardy-judge bonus-judge"><p>Judge ${escapeHtml(jeopardy.responderName)}â€™s bonus answer:</p><button class="button" id="jeopardy-bonus-correct" type="button">Correct</button><button class="button danger" id="jeopardy-bonus-incorrect" type="button">Incorrect</button></div>`
     : "";
-  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}${renderJeopardyMedia(answerReveal.media)}</section>` : "";
+  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}${isAdmin ? renderJeopardyMedia(answerReveal.media) : ""}</section>` : "";
   const scoreTable = `<div class="jeopardy-scores"><h3>Scores</h3>${jeopardy?.scores.map((entry) => `<div class="jeopardy-score-row"><span>${escapeHtml(entry.name)}</span><strong>${entry.score}</strong></div>`).join("") || ""}</div>`;
   const board = `<div class="jeopardy-board" aria-label="Jeopardy question board">
     ${jeopardy?.categories.map((category) => `<div class="jeopardy-category">${escapeHtml(category.name)}</div>`).join("") || ""}
     ${[20, 40, 60, 80, 100].flatMap((value) => jeopardy?.categories.map((category) => {
       const tile = category.questions.find((entry) => entry.value === value);
       if (!tile) return "<div></div>";
-      if (isAdmin) return `<button class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}" type="button" data-jeopardy-question="${escapeHtml(tile.id)}" ${tile.used || question ? "disabled" : ""}>${tile.used ? "✓" : `$${value}`}</button>`;
+      if (canControl) return `<button class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}" type="button" data-jeopardy-question="${escapeHtml(tile.id)}" ${tile.used || question ? "disabled" : ""}>${tile.used ? "✓" : `$${value}`}</button>`;
       return `<div class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}">${tile.used ? "✓" : `$${value}`}</div>`;
     }) || []).join("")}
   </div>`;
-  const answerStatus = !question ? `<p class="muted">${isAdmin ? "Pick a question tile to show the clue to everyone." : "Wait for the admin to pick a clue."}</p>` : `
+  const answerStatus = !question ? `<p class="muted">${canControl ? "Pick a question tile to show the clue to everyone." : "Wait for the Jeopardy host to pick a clue."}</p>` : `
     <section class="jeopardy-clue" aria-live="polite">
       <p class="eyebrow">${escapeHtml(question.categoryName)} Â· $${question.value}${question.hasBonus ? " Â· Double-points bonus available" : ""}</p>
       <h3>${escapeHtml(question.clue)}</h3>
@@ -740,24 +742,24 @@ function renderJeopardyIntermission(isAdmin, jeopardy, miniGame = false) {
           : jeopardy.status === "bonus_clue"
             ? `<p class="notice">${escapeHtml(jeopardy.responderName)} answers this bonus directly. Buzzers are off. Revealing it returns the main clue points; the bonus is worth +${question.value * 2} if correct or −${question.value * 2} if incorrect.</p>`
             : `<p class="muted">${jeopardy.isHost ? "You are hosting this clue; the other participants can buzz in." : jeopardy.triedParticipantIds.length ? "That answer was incorrect. The remaining players can buzz in." : "Buzz in when you know the answer."}</p>`}
-      ${isAdmin && jeopardy.status === "bonus_ready" ? `<button class="button full" id="jeopardy-reveal-bonus" type="button">Reveal bonus question</button>` : ""}
-      ${isAdmin && jeopardy.status === "bonus_ready" ? `<button class="button secondary full" id="jeopardy-skip-bonus" type="button">Skip bonus and keep ${question.value} points</button>` : ""}
+      ${canControl && jeopardy.status === "bonus_ready" ? `<button class="button full" id="jeopardy-reveal-bonus" type="button">Reveal bonus question</button>` : ""}
+      ${canControl && jeopardy.status === "bonus_ready" ? `<button class="button secondary full" id="jeopardy-skip-bonus" type="button">Skip bonus and keep ${question.value} points</button>` : ""}
       ${bonusJudgementButtons}
-      ${isAdmin && jeopardy.buzzedParticipantName ? `<div class="jeopardy-judge"><button class="button" type="button" data-jeopardy-judge="true">Correct</button><button class="button danger" type="button" data-jeopardy-judge="false">Incorrect</button></div>` : ""}
-      ${isAdmin && !jeopardy.buzzedParticipantName && jeopardy.status !== "bonus_ready" && jeopardy.status !== "bonus_clue" ? `<button class="button secondary full" id="jeopardy-skip" type="button">Skip this clue</button>` : ""}
-      ${!isAdmin && jeopardy.canBuzz ? `<button class="button jeopardy-buzz" id="jeopardy-buzz" type="button">BUZZ IN</button>` : ""}
+      ${canControl && jeopardy.buzzedParticipantName ? `<div class="jeopardy-judge"><button class="button" type="button" data-jeopardy-judge="true">Correct</button><button class="button danger" type="button" data-jeopardy-judge="false">Incorrect</button></div>` : ""}
+      ${canControl && !jeopardy.buzzedParticipantName && jeopardy.status !== "bonus_ready" && jeopardy.status !== "bonus_clue" ? `<button class="button secondary full" id="jeopardy-skip" type="button">Skip this clue</button>` : ""}
+      ${!canControl && jeopardy.canBuzz ? `<button class="button jeopardy-buzz" id="jeopardy-buzz" type="button">BUZZ IN</button>` : ""}
     </section>`;
   return `
     <section class="card jeopardy-card">
       ${miniGame ? `<div class="mind-game-toolbar"><button class="button secondary small" id="mini-games-list" type="button">All mini games</button><span class="subtle">Mini games / Jeopardy</span></div>` : ""}
       <p class="eyebrow">${miniGame ? "Mini games · Jeopardy" : "Round 1 complete · Intermission"}</p>
       <h2>Jeopardy</h2>
-      <p class="muted">${isAdmin ? `Pick a clue. The first participant to buzz will appear here.${jeopardy.hostName ? ` ${escapeHtml(jeopardy.hostName)} is hosting and receives unanswered points.` : ""}` : jeopardy.isHost ? "You are the Jeopardy host. You do not buzz in; unanswered points go to you." : "The first person to buzz in gets to answer."}</p>
+      <p class="muted">${canControl ? `Pick a clue. The first participant to buzz will appear here.${jeopardy.hostName ? ` ${escapeHtml(jeopardy.hostName)} is hosting and receives unanswered points.` : ""}` : jeopardy.isHost ? "You are the Jeopardy host. You do not buzz in; unanswered points go to you." : "The first person to buzz in gets to answer."}</p>
       ${resultReveal}
       ${answerStatus}
       ${board}
       ${scoreTable}
-      ${isAdmin ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p>${miniGame ? `<button class="button danger full" id="jeopardy-reset-mini" type="button">End Jeopardy and return to setup</button>` : `<button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button><button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>`}` : `<p class="notice">Correct answers add points to the balance; incorrect answers deduct points. Balances can go below zero.</p>`}
+      ${canControl ? `<p class="notice">${jeopardy.remainingQuestionCount} question${jeopardy.remainingQuestionCount === 1 ? "" : "s"} left.</p>${miniGame ? `<button class="button danger full" id="jeopardy-reset-mini" type="button">End Jeopardy and return to setup</button>` : `<button class="button full" id="continue-round-two" type="button" ${question ? "disabled" : ""}>Finish Jeopardy and continue to Round 2</button>${isAdmin ? `<button class="button danger full" id="jeopardy-reset-game" type="button">Reset game</button>` : ""}`}` : `<p class="notice">Correct answers add points to the balance; incorrect answers deduct points. Balances can go below zero.</p>`}
     </section>`;
 }
 
@@ -2118,7 +2120,8 @@ function renderPlayer(state) {
       if (state.miniJeopardy.setup) {
         app.innerHTML = `${topbar("Participant")}${notice}${renderMiniJeopardySetup(false, state.miniJeopardy)}`;
       } else {
-        app.innerHTML = `${topbar("Participant")}${notice}${renderJeopardyIntermission(false, state.miniJeopardy, true)}`;
+        app.innerHTML = `${topbar("Participant")}${notice}${renderJeopardyIntermission(false, state.miniJeopardy, true, state.miniJeopardy.isHost)}`;
+        if (state.miniJeopardy.isHost) wireJeopardyAdminActions(state.miniJeopardy, true, true);
         document.querySelector("#jeopardy-buzz")?.addEventListener("click", async (event) => {
           const button = event.currentTarget;
           button.disabled = true;
@@ -2190,8 +2193,12 @@ function renderPlayer(state) {
         <div><p class="eyebrow">Welcome to the auction</p><h2>${escapeHtml(participant.name)}</h2><p class="muted">Your private game details are shown below.</p></div>
         <div class="player-balance"><span class="muted">Available money</span><strong>$${participant.balance.toLocaleString()}</strong></div>
       </section>
-      ${renderJeopardyIntermission(false, state.jeopardy)}`;
+      ${renderJeopardyIntermission(false, state.jeopardy, false, state.jeopardy.isHost)}`;
     wireSignOut();
+    if (state.jeopardy.isHost) {
+      wireJeopardyAdminActions(state.jeopardy, false, true);
+      return;
+    }
     document.querySelector("#jeopardy-buzz")?.addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -2361,9 +2368,20 @@ async function loadDashboard(quiet = false) {
     if (session.role === "admin") {
       const state = await api("/api/admin/state");
       if (wheelSpinning) return;
+      // Background polling must not replace an open Jeopardy form: doing so
+      // discards unsaved input as soon as the user clicks outside a field.
+      if (quiet && currentView === "minigames" && selectedMiniGame === "jeopardy" && document.querySelector("#jeopardy-editor-form")) return;
+      const jeopardySignature = JSON.stringify(state.miniJeopardy);
+      const jeopardyMediaMounted = document.querySelector(".jeopardy-youtube-embed, .jeopardy-reveal-media, .jeopardy-reveal-audio");
+      if (quiet && currentView === "minigames" && selectedMiniGame === "jeopardy" && jeopardyMediaMounted && lastJeopardySnapshot === jeopardySignature) return;
+      lastJeopardySnapshot = jeopardySignature;
       renderAdmin(state);
     } else {
       const state = await api("/api/player/state");
+      const jeopardySignature = JSON.stringify(state.miniJeopardy);
+      const jeopardyMediaMounted = document.querySelector(".jeopardy-youtube-embed, .jeopardy-reveal-media, .jeopardy-reveal-audio");
+      if (quiet && currentView === "minigames" && selectedMiniGame === "jeopardy" && jeopardyMediaMounted && lastJeopardySnapshot === jeopardySignature) return;
+      lastJeopardySnapshot = jeopardySignature;
       renderPlayer(state);
     }
   } catch (error) {

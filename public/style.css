@@ -1,15 +1,161 @@
 :root {
-  color-scheme: light;
-  --forest: #17251f;
-  --forest-soft: #263d32;
-  --cream: #f7f3e8;
-  --paper: #fffdf7;
-  --red: #b94b3f;
-  --gold: #d7a84d;
-  --muted: #788078;
-  --line: #e7e2d6;
-  --shadow: 0 18px 55px rgb(34 45 38 / 9%);
+  color-scheme: dark;
+  --forest: #e5eee8;
+  --forest-soft: #c0cec4;
+  --cream: #101612;
+  --paper: #19221c;
+  --red: #e27668;
+  --gold: #e2bd69;
+  --muted: #9aa99f;
+  --line: #35443a;
+  --shadow: 0 18px 55px rgb(0 0 0 / 38%);
+  --surface-raised: #222d26;
+  --surface-soft: #1d2821;
 }
+
+/* Shared dark theme surfaces across host, player, auction, and mini games. */
+body {
+  background:
+    radial-gradient(ellipse at 12% 8%, rgb(226 189 105 / 8%), transparent 32rem),
+    var(--cream);
+}
+
+.loading-card,
+.card,
+.login-card,
+.stat,
+.participant-detail-content,
+.jeopardy-category-picker label,
+.jeopardy-editor-categories,
+.jeopardy-edit-question,
+.letter-jam-hints,
+.werewolf-setup-summary,
+.werewolf-role-row,
+.werewolf-alive-list span,
+.werewolf-moderator-details,
+.mind-resource-bar > span,
+.mind-progress,
+.mind-play-history li,
+.letter-jam-board-wrap,
+.letter-jam-admin-progress,
+.auction-gift,
+.player-auction .auction-gift,
+.profile-detail {
+  background-color: var(--paper);
+  border-color: var(--line);
+}
+
+.mode-switch,
+.participant-detail-content,
+.jeopardy-clue,
+.jeopardy-answer-reveal,
+.werewolf-order li.current,
+.werewolf-private-info,
+.mind-reveal-card,
+.mind-hand-card-button,
+.letter-jam-slot,
+.letter-jam-card,
+.code-panel {
+  background: var(--surface-raised);
+  color: var(--forest);
+  border-color: var(--line);
+}
+
+.field input,
+.field select,
+.jeopardy-edit-question textarea,
+.jeopardy-edit-question input,
+.jeopardy-edit-question select,
+.letter-jam-hint-form textarea,
+.bid-form input,
+.werewolf-role-count {
+  background: #111914;
+  color: var(--forest);
+  border-color: var(--line);
+}
+
+.field input::placeholder,
+.jeopardy-edit-question textarea::placeholder,
+.letter-jam-hint-form textarea::placeholder {
+  color: var(--muted);
+}
+
+.mode-switch button.active,
+.button.secondary,
+.button.edit {
+  background: var(--surface-raised);
+  color: var(--forest);
+  border-color: var(--line);
+}
+
+.button,
+.brand-mark,
+.jeopardy-category,
+.mini-game-icon,
+.wheel-hub {
+  background-color: #355a43;
+  color: #f4f7f4;
+}
+
+.button:hover:not(:disabled) {
+  background: #456d53;
+}
+
+.button.secondary:hover:not(:disabled) {
+  background: #2b3930;
+}
+
+.error { background: #3d2928; color: #ffb4a8; }
+.success { background: #20392a; color: #a9e0b5; }
+.notice { background: #39321f; color: #f0d48c; }
+.readiness.ready { background: #20392a; color: #a9e0b5; }
+.readiness.pending { background: #39321f; color: #f0d48c; }
+
+.jeopardy-cell,
+.jeopardy-cell:disabled,
+.jeopardy-cell.used,
+.jeopardy-answer-reveal.correct,
+.jeopardy-answer-reveal.host-award,
+.jeopardy-answer-reveal.incorrect,
+.jeopardy-buzzer,
+.mind-play-history .mind-missed,
+.letter-jam-result,
+.letter-jam-result.incorrect,
+.auction-gift.current-high-bid,
+.high-bid-highlight,
+.bid-bonus,
+.result-banner {
+  background: var(--surface-soft);
+  color: var(--forest);
+  border-color: var(--line);
+}
+
+.jeopardy-cell:not(:disabled) { color: var(--gold); }
+.jeopardy-cell.selected { background: #3b3322; }
+.mini-game-tile,
+.werewolf-center-cards span,
+.mind-hand-card-button,
+.letter-jam-slot,
+.letter-jam-card {
+  background: linear-gradient(145deg, #26332a, #1b251f);
+  color: var(--forest);
+}
+.werewolf-center-cards span,
+.mind-resource-bar strong,
+.mind-reveal-card strong,
+.mind-play-history li > strong,
+.mind-hand-card-button strong,
+.letter-jam-slot strong,
+.letter-jam-card strong { color: var(--gold); }
+.werewolf-role-count { color: var(--forest); }
+.auction-gift { background: rgb(34 45 38 / 85%); }
+.high-bid-highlight,
+.bid-bonus { color: #f0d48c; }
+.player-hero { background: #1d3326; color: var(--forest); }
+.player-hero .muted { color: #c0cec4; }
+.result-banner { color: #b8e2bd; }
+.join-qr { background: white; }
+.jeopardy-youtube-embed { background: #080b09; }
 
 * {
   box-sizing: border-box;
@@ -2244,4 +2390,98 @@ button.jeopardy-cell:hover:not(:disabled) {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Keep dark palette overrides after component styles so they take precedence. */
+.mini-game-tile,
+.stat,
+.participant-detail-content,
+.jeopardy-category-picker label,
+.jeopardy-editor-categories,
+.jeopardy-edit-question,
+.letter-jam-hints,
+.werewolf-setup-summary,
+.werewolf-role-row,
+.werewolf-alive-list span,
+.werewolf-moderator-details,
+.mind-resource-bar > span,
+.mind-progress,
+.mind-play-history li,
+.letter-jam-board-wrap,
+.letter-jam-admin-progress,
+.auction-gift,
+.profile-detail,
+.login-card {
+  background: #1b251f !important;
+  color: var(--forest);
+  border-color: var(--line);
+}
+
+.mini-game-tile:hover { background: #222f27 !important; }
+.mini-game-tile strong,
+.mini-game-tile .mini-game-info strong { color: #e5eee8; }
+.mini-game-tile .mini-game-info > span,
+.mini-game-tile .mini-game-status { color: #aab8ae; }
+
+.button.secondary,
+.button.edit,
+.topbar-actions .button:not(.danger),
+.mode-switch button.active {
+  background: #26332a !important;
+  color: #e5eee8 !important;
+  border-color: #45564a;
+}
+
+.button.secondary:hover:not(:disabled),
+.button.edit:hover:not(:disabled) { background: #304034 !important; }
+.field input,
+.field select,
+.jeopardy-edit-question textarea,
+.jeopardy-edit-question input,
+.jeopardy-edit-question select,
+.letter-jam-hint-form textarea,
+.bid-form input,
+.werewolf-role-count {
+  background: #111914 !important;
+  color: #e5eee8 !important;
+  border-color: #45564a;
+}
+
+.participant-detail-content,
+.jeopardy-clue,
+.jeopardy-answer-reveal,
+.werewolf-order li.current,
+.werewolf-private-info,
+.mind-reveal-card,
+.mind-hand-card-button,
+.letter-jam-slot,
+.letter-jam-card,
+.code-panel,
+.auction-gift.current-high-bid,
+.high-bid-highlight,
+.bid-bonus,
+.result-banner {
+  background: #222f27 !important;
+  color: #e5eee8;
+  border-color: #45564a;
+}
+
+.error { background: #3b2827 !important; color: #ffc0b5; }
+.success, .readiness.ready { background: #20372a !important; color: #b4e4bd; }
+.notice, .readiness.pending { background: #39311f !important; color: #f0d48c; }
+.jeopardy-cell { background: #30291c !important; color: #f0d48c; }
+.jeopardy-cell:disabled, .jeopardy-cell.used { background: #252a26 !important; color: #78877d; }
+.jeopardy-answer-reveal.correct, .jeopardy-buzzer, .letter-jam-result { background: #20372a !important; }
+.jeopardy-answer-reveal.host-award, .letter-jam-result.incorrect { background: #39311f !important; }
+.jeopardy-answer-reveal.incorrect { background: #3b2827 !important; }
+.auction-gift { background: #202a23 !important; }
+.auction-gift.current-high-bid { background: #39311f !important; }
+.player-hero { background: #1d3326 !important; }
+.brand-mark,
+.wheel-hub,
+.mini-game-icon { background: #355a43 !important; color: #f0d48c !important; }
+.jeopardy-category { background: #263a2d !important; color: #e5eee8 !important; border-color: #526b58 !important; }
+.button { color: #f4f7f4; }
+.button:not(.secondary):not(.edit):not(.danger):not(.bidding):not(.werewolf-audio-enable):not(.werewolf-transcript-retry) {
+  background-color: #355a43;
 }
