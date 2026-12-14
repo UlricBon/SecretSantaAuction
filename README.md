@@ -10,7 +10,7 @@ A small, local-network app for running a Secret Santa gift auction. The server i
 
 Game data and the admin access code are stored in `data/` beside the app. Sign-ins are local to the running server; everyone signs in again after a server restart. Keep the host computer running for the duration of the game.
 
-### Windows executable
+### Windows executablee
 
 Run `npm install`, then `npm run build:exe`. The executable is created at `dist/SecretSantaAuction.exe`. Copy it to the host computer and double-click it; it starts the server without a command window and opens the host page in the default browser. It does not need Node.js installed. Keep the `data` folder beside the executable between runs so the saved game is retained. LAN participants use the address displayed by the host app.
 
