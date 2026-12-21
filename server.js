@@ -70,6 +70,7 @@ const GAME_FILE = path.join(DATA_DIRECTORY, "game.json");
 const ADMIN_CODE_FILE = path.join(DATA_DIRECTORY, "admin-code.txt");
 const STARTUP_LOG = path.join(APP_DIRECTORY, "startup.log");
 const PUBLIC_DIRECTORY = path.join(__dirname, "public");
+const SOUNDS_DIRECTORY = path.join(__dirname, "Sounds");
 const sessions = new Map();
 let game;
 let adminAccessCode = "";
@@ -248,80 +249,6 @@ function jsonResponse(response, statusCode, payload) {
     "X-Content-Type-Options": "nosniff",
   });
   response.end(JSON.stringify(payload));
-}
-
-function audioResponse(response, audio) {
-  response.writeHead(200, {
-    "Content-Type": "audio/wav",
-    "Content-Length": audio.length,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  });
-  response.end(audio);
-}
-
-function pcmWaveFile(chunks) {
-  const pcm = Buffer.concat(chunks);
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + pcm.length, 4);
-  header.write("WAVE", 8);
-  header.write("fmt ", 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(24_000, 24);
-  header.writeUInt32LE(48_000, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(pcm.length, 40);
-  return Buffer.concat([header, pcm]);
-}
-
-async function generateWerewolfNarration(text, style) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new GameError("Gemini narration needs GEMINI_API_KEY set on the host computer.", 503);
-  }
-  const delivery = style === "dramatic"
-    ? "Use Algenib. Speak with restrained cinematic suspense; pause briefly before reveals. Never shout."
-    : style === "mixed"
-      ? "Use Algenib. Speak the outcome with restrained suspense, then the instructions calmly and clearly. Never shout."
-      : "Use Algenib. Speak calmly, clearly, and steadily. Never shout.";
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60_000);
-  try {
-    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: `${delivery}\n\nRead exactly this text and do not add details or change names:\n${text}` }] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: { prebuiltVoiceConfig: { voiceName: "Algenib" } },
-          },
-        },
-      }),
-      signal: controller.signal,
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(payload.error?.message || `Gemini TTS returned HTTP ${response.status}.`);
-    }
-    const audioData = payload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData?.data;
-    if (!audioData) {
-      const reason = payload.candidates?.[0]?.finishReason;
-      throw new Error(reason ? `Gemini TTS returned no audio (${reason}).` : "Gemini TTS returned no audio.");
-    }
-    return pcmWaveFile([Buffer.from(audioData, "base64")]);
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 function readJson(request) {
@@ -838,7 +765,6 @@ function adminState() {
   ).length;
   return {
     participants,
-    aiVoiceConfigured: Boolean(process.env.GEMINI_API_KEY),
     joinAddresses: getJoinAddresses(),
     wheelCandidates: getNextGiftCandidates(game).map((giftId) => {
       const owner = game.participants.find(
@@ -1184,20 +1110,6 @@ async function handleApi(request, response, url) {
       return { discussionEndsAt: candidate.werewolf.discussionEndsAt };
     });
     jsonResponse(response, 200, result);
-    return;
-  }
-  if (pathname === "/api/admin/minigames/werewolf/narrate" && request.method === "POST") {
-    getSession(request, "admin");
-    const body = await readJson(request);
-    const text = typeof body.text === "string" ? body.text.trim() : "";
-    if (!text || text.length > 2_000) throw new GameError("Narration text must be between 1 and 2,000 characters.");
-    if (!["calm", "dramatic", "mixed"].includes(body.style)) throw new GameError("Choose a supported narration style.");
-    try {
-      audioResponse(response, await generateWerewolfNarration(text, body.style));
-    } catch (error) {
-      if (error instanceof GameError) throw error;
-      throw new GameError(`Gemini Algenib narration failed: ${error.message}`, 502);
-    }
     return;
   }
   if (pathname === "/api/admin/minigames/werewolf/role-count" && request.method === "POST") {
@@ -1629,6 +1541,22 @@ async function handleApi(request, response, url) {
 }
 
 function serveStatic(request, response, url) {
+  if (url.pathname.startsWith("/sounds/")) {
+    let soundPath;
+    try { soundPath = decodeURIComponent(url.pathname.slice("/sounds/".length)); }
+    catch { throw new GameError("File not found.", 404); }
+    const soundFile = path.resolve(SOUNDS_DIRECTORY, soundPath);
+    if (!soundFile.startsWith(SOUNDS_DIRECTORY + path.sep) || !fs.existsSync(soundFile) || !fs.statSync(soundFile).isFile()) {
+      throw new GameError("File not found.", 404);
+    }
+    response.writeHead(200, {
+      "Content-Type": path.extname(soundFile).toLowerCase() === ".mp3" ? "audio/mpeg" : "application/octet-stream",
+      "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    fs.createReadStream(soundFile).pipe(response);
+    return;
+  }
   const requestedPath = ["/", "/admin", "/admin/"].includes(url.pathname)
     ? "/index.html"
     : url.pathname;

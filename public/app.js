@@ -1,4 +1,4 @@
-﻿const app = document.querySelector("#app");
+const app = document.querySelector("#app");
 const sessionKey = "secret-santa-session";
 const isAdminRoute = ["/admin", "/admin/"].includes(location.pathname);
 const isLocalAdminAddress = ["localhost", "127.0.0.1", "::1", "0.0.0.0"].includes(location.hostname);
@@ -34,16 +34,15 @@ let werewolfNarrationPending = false;
 let werewolfAdvanceAt = 0;
 let werewolfAdvancePending = false;
 let werewolfNarrationEnabled = true;
-let werewolfVoicePreference = localStorage.getItem("werewolf-voice-preference") || "";
 let werewolfTranscriptState = null;
 let werewolfTranscriptHideTimer = null;
 let werewolfCurrentStep = null;
-let werewolfAudioContext = null;
-let werewolfAudioSource = null;
+let werewolfCurrentAudio = null;
+let werewolfAudioStopper = null;
+let werewolfPlaybackStatus = "";
 let werewolfAudioUnlocked = false;
-let werewolfAudioUnlockWaiters = [];
-let werewolfAudioCleanup = null;
-let werewolfNarrationController = null;
+let werewolfLastSoundRequest = null;
+
 let werewolfNightCueKey = null;
 let werewolfDiscussionEndKey = null;
 let werewolfDiscussionInterval = null;
@@ -82,7 +81,7 @@ function renderWheel(candidates, gamePhase = 1) {
     const labelX = center + labelRadius * Math.cos(labelRadians);
     const labelY = center + labelRadius * Math.sin(labelRadians);
     const label = candidate.name.length > maxCharacters
-      ? `${candidate.name.slice(0, maxCharacters - 1)}â€¦`
+      ? `${candidate.name.slice(0, maxCharacters - 1)}…`
       : candidate.name;
     return `
       <path d="M ${center} ${center} L ${startX} ${startY} A ${radius} ${radius} 0 ${segmentAngle > 180 ? 1 : 0} 1 ${endX} ${endY} Z" fill="${colors[index % colors.length]}" stroke="#fffdf7" stroke-width="2"></path>
@@ -232,7 +231,7 @@ function makeJoinQrSvg(value) {
 function renderJoinQr(addresses = []) {
   return `<section class="card join-card"><p class="eyebrow">Invite participants</p><h2>Scan to join</h2><p class="muted">Connect your phone to the same Wi-Fi, then scan this code.</p>${addresses.length
     ? addresses.map((address) => `<a class="join-link" href="${escapeHtml(address)}">${makeJoinQrSvg(address)}<span>${escapeHtml(address)}</span></a>`).join("")
-    : `<p class="notice">The server hasnâ€™t reported a local address yet. Restart the app, then refresh this page.</p>`}<p class="subtle">Connect the phone to the same Wi-Fi. ${addresses.length ? "If scanning doesnâ€™t work, type the address above into its browser." : "The server will show the address here after it restarts."}</p></section>`;
+    : `<p class="notice">The server hasn’t reported a local address yet. Restart the app, then refresh this page.</p>`}<p class="subtle">Connect the phone to the same Wi-Fi. ${addresses.length ? "If scanning doesn’t work, type the address above into its browser." : "The server will show the address here after it restarts."}</p></section>`;
 }
 
 async function api(path, options = {}) {
@@ -344,7 +343,7 @@ function topbar(roleLabel) {
   return `
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">âœ¦</div>
+        <div class="brand-mark" aria-hidden="true">&#10022;</div>
         <h1>Secret Santa Auction</h1>
       </div>
       <div class="topbar-actions">
@@ -469,11 +468,11 @@ function renderAdminAuction(auction, state) {
     return `
       <p class="auction-status">${state.gamePhase === 2
         ? isFinalPair
-          ? "Round 2 Â· The last two opened gifts will be offered together. New winners replace their Round 1 gifts."
-          : "Round 2 Â· Spin to choose an opened gift; its Round 1 recipient is the auctioneer. A win replaces your Round 1 gift."
+          ? "Round 2 · The last two opened gifts will be offered together. New winners replace their Round 1 gifts."
+          : "Round 2 · Spin to choose an opened gift; its Round 1 recipient is the auctioneer. A win replaces your Round 1 gift."
         : isFinalPair
           ? "The last two gifts will be offered together."
-          : "Round 1 Â· Spin to choose which gift goes up first."}</p>
+          : "Round 1 · Spin to choose which gift goes up first."}</p>
       ${state.incompleteProfileCount > 0
         ? `<p class="notice" data-profile-readiness>${state.incompleteProfileCount} participant${state.incompleteProfileCount === 1 ? " still needs" : "s still need"} to enter gift details before the auction can start.</p>`
         : ""}
@@ -493,7 +492,7 @@ function renderAdminAuction(auction, state) {
         <p class="gift-owner">${auction.kind === "final"
           ? "Final gift"
           : auction.phase === 2
-            ? `Opened gift Â· Round 1 recipient: ${escapeHtml(auction.auctioneerName || "")}`
+            ? `Opened gift · Round 1 recipient: ${escapeHtml(auction.auctioneerName || "")}`
             : "Gift on the block"}</p>
         <h3>${escapeHtml(gift.ownerName)}'s gift</h3>
         <p class="gift-hint">${escapeHtml(gift.hint)}</p>
@@ -516,10 +515,10 @@ function renderAdminAuction(auction, state) {
     : null;
   return `
     <p class="auction-status">${auction.kind === "final"
-      ? `${auction.phase === 2 ? "Round 2 Â· " : ""}Final two gifts Â· both close together`
+      ? `${auction.phase === 2 ? "Round 2 · " : ""}Final two gifts · both close together`
       : auction.phase === 2
-        ? `Round 2 auctioneer: ${escapeHtml(auction.auctioneerName || "")} Â· they received this opened gift in Round 1.`
-        : `Auctioneer: ${escapeHtml(auction.auctioneerName || auction.gifts[0].ownerName)} Â· their gift is on the block.`}</p>
+        ? `Round 2 auctioneer: ${escapeHtml(auction.auctioneerName || "")} · they received this opened gift in Round 1.`
+        : `Auctioneer: ${escapeHtml(auction.auctioneerName || auction.gifts[0].ownerName)} · their gift is on the block.`}</p>
     ${auction.bonusParticipantName
       ? `<p class="bid-bonus">+$${auction.bonusAmount} bidding advantage for ${escapeHtml(auction.bonusParticipantName)} on this gift. The amount above $${auction.bonusAmount} is deducted if they win.</p>`
       : ""}
@@ -540,7 +539,6 @@ function renderAdmin(state) {
     updateAdminReadiness(state);
     return;
   }
-  if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest("#werewolf-voice-select")) return;
   if (currentView === "minigames" && selectedMiniGame === "werewolf" && document.activeElement?.closest(".werewolf-role-count")) return;
   if (currentView === "minigames" && selectedMiniGame === "jeopardy" && document.activeElement?.closest("#jeopardy-editor-form")) return;
   const notice = noticeHtml();
@@ -552,7 +550,7 @@ function renderAdmin(state) {
       return;
     }
     if (selectedMiniGame === "werewolf") {
-      app.innerHTML = `${topbar("Admin")}${notice}${renderWerewolfAdmin(state.werewolf, state.participants, state.aiVoiceConfigured)}`;
+      app.innerHTML = `${topbar("Admin")}${notice}${renderWerewolfAdmin(state.werewolf, state.participants)}`;
       wireSignOut();
       wireMiniGameNavigation();
       wireWerewolfActions(true, state.werewolf);
@@ -659,7 +657,7 @@ function renderAdmin(state) {
       ${participantCard}
       <div class="right-column">
         <section class="card auction-card">
-          <p class="eyebrow">${state.gamePhase === 2 ? "Round 2 Â· opened gifts" : "Round 1 Â· game controls"}</p>
+          <p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "Round 1 · game controls"}</p>
           <h2>${state.activeAuction ? "Current auction" : "Ready for a round?"}</h2>
           ${renderAdminAuction(state.activeAuction, state)}
         </section>
@@ -718,29 +716,29 @@ function renderJeopardyIntermission(isAdmin, jeopardy, miniGame = false, hostCon
   const question = jeopardy?.activeQuestion;
   const answerReveal = jeopardy?.answerReveal;
   const bonusJudgementButtons = canControl && (jeopardy?.bonusAnswerOpen || jeopardy?.status === "bonus_clue")
-    ? `<div class="jeopardy-judge bonus-judge"><p>Judge ${escapeHtml(jeopardy.responderName)}â€™s bonus answer:</p><button class="button" id="jeopardy-bonus-correct" type="button">Correct</button><button class="button danger" id="jeopardy-bonus-incorrect" type="button">Incorrect</button></div>`
+    ? `<div class="jeopardy-judge bonus-judge"><p>Judge ${escapeHtml(jeopardy.responderName)}’s bonus answer:</p><button class="button" id="jeopardy-bonus-correct" type="button">Correct</button><button class="button danger" id="jeopardy-bonus-incorrect" type="button">Incorrect</button></div>`
     : "";
-  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "−"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}${isAdmin ? renderJeopardyMedia(answerReveal.media) : ""}</section>` : "";
+  const resultReveal = answerReveal ? `<section class="jeopardy-answer-reveal ${answerReveal.hostAwarded ? "host-award" : answerReveal.correct ? "correct" : "incorrect"}" aria-live="polite"><p class="eyebrow">${answerReveal.hostAwarded ? "No one answered · Host award" : answerReveal.correct ? "Correct answer" : "Answer revealed"}</p><h3>${escapeHtml(answerReveal.answer)}</h3><p>${answerReveal.hostAwarded ? `${escapeHtml(answerReveal.participantName)} received ${answerReveal.points} points (+$${answerReveal.points} to their balance).` : `${escapeHtml(answerReveal.participantName)} ${answerReveal.correct ? "earned" : "lost"} ${Math.abs(answerReveal.points)} points (${answerReveal.points >= 0 ? "+" : "-"}$${Math.abs(answerReveal.points)} to their balance).`}</p>${answerReveal.penaltyParticipantNames?.length ? `<p>${answerReveal.penaltyParticipantNames.map(escapeHtml).join(", ")} lost ${answerReveal.penaltyPoints} points for incorrect answers.</p>` : ""}${isAdmin ? renderJeopardyMedia(answerReveal.media) : ""}</section>` : "";
   const scoreTable = `<div class="jeopardy-scores"><h3>Scores</h3>${jeopardy?.scores.map((entry) => `<div class="jeopardy-score-row"><span>${escapeHtml(entry.name)}</span><strong>${entry.score}</strong></div>`).join("") || ""}</div>`;
   const board = `<div class="jeopardy-board" aria-label="Jeopardy question board">
     ${jeopardy?.categories.map((category) => `<div class="jeopardy-category">${escapeHtml(category.name)}</div>`).join("") || ""}
     ${[20, 40, 60, 80, 100].flatMap((value) => jeopardy?.categories.map((category) => {
       const tile = category.questions.find((entry) => entry.value === value);
       if (!tile) return "<div></div>";
-      if (canControl) return `<button class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}" type="button" data-jeopardy-question="${escapeHtml(tile.id)}" ${tile.used || question ? "disabled" : ""}>${tile.used ? "✓" : `$${value}`}</button>`;
-      return `<div class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}">${tile.used ? "✓" : `$${value}`}</div>`;
+      if (canControl) return `<button class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}" type="button" data-jeopardy-question="${escapeHtml(tile.id)}" ${tile.used || question ? "disabled" : ""}>${tile.used ? "?" : `$${value}`}</button>`;
+      return `<div class="jeopardy-cell ${tile.used ? "used" : ""} ${tile.active ? "selected" : ""}">${tile.used ? "?" : `$${value}`}</div>`;
     }) || []).join("")}
   </div>`;
   const answerStatus = !question ? `<p class="muted">${canControl ? "Pick a question tile to show the clue to everyone." : "Wait for the Jeopardy host to pick a clue."}</p>` : `
     <section class="jeopardy-clue" aria-live="polite">
-      <p class="eyebrow">${escapeHtml(question.categoryName)} Â· $${question.value}${question.hasBonus ? " Â· Double-points bonus available" : ""}</p>
+      <p class="eyebrow">${escapeHtml(question.categoryName)} · $${question.value}${question.hasBonus ? " · Double-points bonus available" : ""}</p>
       <h3>${escapeHtml(question.clue)}</h3>
       ${jeopardy.buzzedParticipantName
         ? `<p class="jeopardy-buzzer"><strong>${escapeHtml(jeopardy.buzzedParticipantName)}</strong> buzzed in first!</p>`
         : question.hasBonus && jeopardy.status === "bonus_ready"
           ? `<p class="notice">${escapeHtml(jeopardy.responderName)} got it right. Reveal their follow-up for a chance to double the points.</p>`
           : jeopardy.status === "bonus_clue"
-            ? `<p class="notice">${escapeHtml(jeopardy.responderName)} answers this bonus directly. Buzzers are off. Revealing it returns the main clue points; the bonus is worth +${question.value * 2} if correct or −${question.value * 2} if incorrect.</p>`
+            ? `<p class="notice">${escapeHtml(jeopardy.responderName)} answers this bonus directly. Buzzers are off. Revealing it returns the main clue points; the bonus is worth +${question.value * 2} if correct or -${question.value * 2} if incorrect.</p>`
             : `<p class="muted">${jeopardy.isHost ? "You are hosting this clue; the other participants can buzz in." : jeopardy.triedParticipantIds.length ? "That answer was incorrect. The remaining players can buzz in." : "Buzz in when you know the answer."}</p>`}
       ${canControl && jeopardy.status === "bonus_ready" ? `<button class="button full" id="jeopardy-reveal-bonus" type="button">Reveal bonus question</button>` : ""}
       ${canControl && jeopardy.status === "bonus_ready" ? `<button class="button secondary full" id="jeopardy-skip-bonus" type="button">Skip bonus and keep ${question.value} points</button>` : ""}
@@ -1044,21 +1042,37 @@ const werewolfNarrationLines = {
   robber: "Robber, wake up, choose a player, and exchange roles. You have five seconds to act after this narration.",
 };
 
-function getWerewolfVoices() {
-  return window.speechSynthesis?.getVoices().filter((voice) => /^en(-|_)/i.test(voice.lang)) || [];
+const werewolfSoundGroups = {
+  "Werewolf Kill": ["Werewolf Kill", "Werewolf Kill", 5],
+  "Vampire Kill": ["Vampire Kill", "Vampire Kill", 5],
+  "Knight Defend": ["Knight Defend", "Knight Defend", 5],
+  "No Kill": ["No Kill", "No Kill", 5],
+  "Vampire Bite": ["Vampire Bite", "Vampire Bite", 5],
+  "Doppleganger": ["Doppleganger", "Doppleganger", 5],
+  "Couple's Death": ["Couple's Death", "Couple", 5],
+  "Tanner": ["Tanner", "Tanner", 5],
+  "Village Won": ["Village Won", "Villager Won", 5],
+  "Werewolf Won": ["Werewolf Won", "Werewolf Won", 5],
+  "Vampire Won": ["Vampire Won", "Vampire Won", 5],
+  "Hunter": ["Hunter", "Hunter", 5],
+};
+const werewolfRoleSoundNames = {
+  doppelganger: "Doppleganger", knight: "Knight", werewolf: "Werewolf", henchman: "Henchman",
+  vampire: "Vampire", seer: "Seer", mason: "Masons", couple: "Couple", troublemaker: "Troublemaker", robber: "Robber",
+};
+function werewolfSoundUrl(...segments) {
+  return `/sounds/${segments.map((segment) => encodeURIComponent(segment)).join("/")}`;
 }
-
-function werewolfVoiceKey(voice) {
-  return `${voice.name}::${voice.lang}`;
+function werewolfEventSound(key) {
+  const group = werewolfSoundGroups[key];
+  if (!group) return null;
+  const [folder, prefix, count] = group;
+  const number = Math.floor(Math.random() * count) + 1;
+  return werewolfSoundUrl(folder, `${prefix} ${number}.mp3`);
 }
-
-function renderWerewolfVoicePicker() {
-  if (!window.speechSynthesis) return `<p class="notice">Narration is unavailable because this browser does not provide speech voices.</p>`;
-  const voices = getWerewolfVoices();
-  return `<p class="success">Browser narrator · no AI service or quota required</p><label class="field werewolf-voice-picker" for="werewolf-voice-select">Narrator voice<select id="werewolf-voice-select"><option value="">Default voice</option>${voices.map((voice) => {
-    const key = werewolfVoiceKey(voice);
-    return `<option value="${escapeHtml(key)}" ${werewolfVoicePreference === key ? "selected" : ""}>${escapeHtml(voice.name)} · ${escapeHtml(voice.lang)}${voice.default ? " · default" : ""}</option>`;
-  }).join("")}</select></label>`;
+function werewolfRoleSound(role) {
+  const name = werewolfRoleSoundNames[role];
+  return name ? werewolfSoundUrl("Characters", `${name}.mp3`) : null;
 }
 
 function updateWerewolfTranscriptOverlay() {
@@ -1068,50 +1082,31 @@ function updateWerewolfTranscriptOverlay() {
     return;
   }
   if (!overlay) {
-    document.body.insertAdjacentHTML("beforeend", `<section class="werewolf-narration-overlay" id="werewolf-narration-overlay" role="status" aria-live="polite" aria-atomic="true"><div class="werewolf-narration-content"><p class="eyebrow">Werewolf narrator</p><p class="werewolf-narration-label"></p><h1 class="werewolf-narration-words"></h1><p class="werewolf-narration-status"></p><button class="button secondary werewolf-audio-enable" id="werewolf-transcript-enable-audio" type="button">Enable narrator audio</button><button class="button secondary werewolf-transcript-retry" id="werewolf-transcript-retry" type="button">Retry narration</button><button class="button secondary werewolf-transcript-toggle" id="werewolf-transcript-toggle" type="button">Mute voice narration</button></div></section>`);
+    document.body.insertAdjacentHTML("beforeend", `<section class="werewolf-narration-overlay" id="werewolf-narration-overlay" role="status" aria-live="polite" aria-atomic="true"><div class="werewolf-narration-content"><p class="eyebrow">Werewolf narrator</p><p class="werewolf-narration-label"></p><h1 class="werewolf-narration-words"></h1><p class="werewolf-narration-status"></p><button class="button secondary werewolf-audio-enable" id="werewolf-transcript-enable-audio" type="button">Enable sound playback</button><button class="button secondary werewolf-transcript-retry" id="werewolf-transcript-retry" type="button">Retry sound</button><button class="button secondary werewolf-transcript-toggle" id="werewolf-transcript-toggle" type="button">Mute narration sounds</button></div></section>`);
     overlay = document.querySelector("#werewolf-narration-overlay");
   }
   const state = werewolfTranscriptState;
-  const current = state.wordIndex;
   overlay.querySelector(".werewolf-narration-label").textContent = state.label;
   overlay.querySelector(".werewolf-narration-status").textContent = state.status;
-  const toggle = overlay.querySelector("#werewolf-transcript-toggle");
-  toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  overlay.querySelector("#werewolf-transcript-toggle").textContent = werewolfNarrationEnabled ? "Mute narration sounds" : "Turn on narration sounds";
   const enableAudio = overlay.querySelector("#werewolf-transcript-enable-audio");
   enableAudio.hidden = werewolfAudioUnlocked;
   enableAudio.onclick = unlockWerewolfAudio;
   const retry = overlay.querySelector("#werewolf-transcript-retry");
   retry.hidden = !state.failed;
   retry.onclick = retryWerewolfNarration;
-  overlay.querySelector(".werewolf-narration-words").innerHTML = state.words.map((word, index) => {
-    const wordState = index < current ? "spoken" : index === current ? "current" : "upcoming";
-    return `<span class="werewolf-transcript-word ${wordState}">${escapeHtml(word)}</span>`;
-  }).join(" ");
+  overlay.querySelector(".werewolf-narration-words").textContent = state.text;
 }
 
 function beginWerewolfTranscript(text, label) {
   if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
   werewolfTranscriptHideTimer = null;
-  werewolfTranscriptState = {
-    label,
-    words: text.match(/\S+/g) || [],
-    wordIndex: -1,
-    status: "Preparing narration…",
-  };
+  werewolfPlaybackStatus = "Preparing MP3 playback…";
+  werewolfTranscriptState = { text, label, status: werewolfPlaybackStatus, failed: false };
   updateWerewolfTranscriptOverlay();
 }
-
-function setWerewolfTranscriptProgress(wordIndex, status = "Speaking…") {
-  if (!werewolfTranscriptState) return;
-  werewolfTranscriptState.wordIndex = Math.max(-1, Math.min(werewolfTranscriptState.words.length - 1, wordIndex));
-  werewolfTranscriptState.status = status;
-  updateWerewolfTranscriptOverlay();
-}
-
 function finishWerewolfTranscript() {
-  if (!werewolfTranscriptState) return;
-  if (werewolfTranscriptState.failed) return;
-  werewolfTranscriptState.wordIndex = werewolfTranscriptState.words.length - 1;
+  if (!werewolfTranscriptState || werewolfTranscriptState.failed) return;
   werewolfTranscriptState.status = "Narration complete";
   updateWerewolfTranscriptOverlay();
   werewolfTranscriptHideTimer = setTimeout(() => {
@@ -1120,126 +1115,121 @@ function finishWerewolfTranscript() {
     updateWerewolfTranscriptOverlay();
   }, 700);
 }
-
 function showWerewolfNarrationError(error) {
   if (!werewolfTranscriptState) return;
-  if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
-  werewolfTranscriptHideTimer = null;
   werewolfTranscriptState.failed = true;
-  werewolfTranscriptState.status = `Narration failed: ${error.message}. Click Retry narration.`;
+  werewolfTranscriptState.status = `Sound could not play: ${error.message}`;
+  werewolfPlaybackStatus = werewolfTranscriptState.status;
   updateWerewolfTranscriptOverlay();
 }
-
 function retryWerewolfNarration() {
-  if (werewolfCurrentStep) {
+  if (!werewolfLastSoundRequest) return;
+  const { text, style, label, soundUrls } = werewolfLastSoundRequest;
+  werewolfTranscriptState = null;
+  updateWerewolfTranscriptOverlay();
+  speakWerewolfLine(text, style, label, soundUrls);
+}
+function stopWerewolfAudio() {
+  if (werewolfCurrentAudio) {
+    werewolfCurrentAudio.pause();
+    werewolfCurrentAudio.currentTime = 0;
+    werewolfCurrentAudio = null;
+  }
+  werewolfAudioStopper?.();
+  werewolfAudioStopper = null;
+}
+function unlockWerewolfAudio() {
+  werewolfAudioUnlocked = true;
+  if (werewolfLastSoundRequest) {
+    retryWerewolfNarration();
+  } else if (werewolfCurrentStep && werewolfNarrationPending) {
+    // A previous render may have set the pending latch before creating an
+    // audio request. Restart the current turn from this user gesture so the
+    // browser can both unlock audio and actually start the MP3.
+    werewolfNarrationPending = false;
     werewolfTranscriptState = null;
     updateWerewolfTranscriptOverlay();
     startWerewolfNarration(werewolfCurrentStep);
+  } else if (werewolfCurrentStep && !werewolfAdvanceAt && !werewolfAdvancePending) {
+    startWerewolfNarration(werewolfCurrentStep);
   }
+  return Promise.resolve(true);
 }
-
-function stopWerewolfAudio() {
-  werewolfNarrationController?.abort();
-  werewolfNarrationController = null;
-  werewolfAudioCleanup?.();
-  werewolfAudioCleanup = null;
-  try { werewolfAudioSource?.stop(); } catch {}
-  werewolfAudioSource = null;
-}
-
-function unlockWerewolfAudio() {
-  try {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) {
-      window.speechSynthesis?.resume?.();
-      werewolfAudioUnlocked = Boolean(window.speechSynthesis);
-      werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(werewolfAudioUnlocked));
-      updateWerewolfTranscriptOverlay();
-      return Promise.resolve(werewolfAudioUnlocked);
-    }
-    if (!werewolfAudioContext) werewolfAudioContext = new AudioContextClass();
-    const resumed = werewolfAudioContext.state === "running" ? Promise.resolve() : werewolfAudioContext.resume();
-    return resumed.then(() => {
-      const buffer = werewolfAudioContext.createBuffer(1, 1, werewolfAudioContext.sampleRate);
-      const source = werewolfAudioContext.createBufferSource();
-      const gain = werewolfAudioContext.createGain();
-      gain.gain.value = 0;
-      source.buffer = buffer;
-      source.connect(gain).connect(werewolfAudioContext.destination);
-      source.start();
-      werewolfAudioUnlocked = werewolfAudioContext.state === "running";
-      window.speechSynthesis?.resume?.();
-      werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(werewolfAudioUnlocked));
-      updateWerewolfTranscriptOverlay();
-      return werewolfAudioUnlocked;
-    }).catch(() => {
-      latestNotice = { message: "Click Enable narrator audio on the host screen to allow Werewolf narration.", kind: "notice" };
-      return false;
-    });
-  } catch {
-    return Promise.resolve(false);
-  }
-}
-
-function waitForWerewolfAudioUnlock() {
-  if (werewolfAudioUnlocked) return Promise.resolve(true);
-  return new Promise((resolve) => werewolfAudioUnlockWaiters.push(resolve));
-}
-
-function speakLocalWerewolfLine(text, style) {
-  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return Promise.resolve();
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = style === "dramatic" ? 0.82 : 0.92;
-  utterance.pitch = style === "dramatic" ? 0.82 : 1;
-  const voices = getWerewolfVoices();
-  const selectedVoice = voices.find((voice) => werewolfVoiceKey(voice) === werewolfVoicePreference) || voices.find((voice) => voice.default) || voices[0];
-  if (selectedVoice) utterance.voice = selectedVoice;
-  return new Promise((resolve) => {
+function playWerewolfSound(url) {
+  return new Promise((resolve, reject) => {
+    const audio = new Audio(url);
     let settled = false;
+    const soundName = decodeURIComponent(url.split("/").at(-1));
     const timeout = setTimeout(() => {
-      if (settled) return;
+      if (werewolfCurrentAudio === audio) werewolfCurrentAudio = null;
+      if (werewolfAudioStopper === stop) werewolfAudioStopper = null;
       settled = true;
-      window.speechSynthesis.cancel();
-      resolve();
-    }, Math.max(15_000, text.split(/\s+/).length * 1_000));
-    const finish = () => {
+      reject(new Error(`Timed out loading ${soundName}.`));
+    }, 20_000);
+    audio.preload = "auto";
+    audio.volume = 1;
+    werewolfCurrentAudio = audio;
+    const finish = (played) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      resolve();
+      if (werewolfCurrentAudio === audio) werewolfCurrentAudio = null;
+      if (werewolfAudioStopper === stop) werewolfAudioStopper = null;
+      resolve(played);
     };
-    utterance.onstart = () => setWerewolfTranscriptProgress(0, `Speaking · ${selectedVoice?.name || "browser voice"}`);
-    utterance.onboundary = (event) => {
-      if (event.name && event.name !== "word") return;
-      const precedingText = text.slice(0, event.charIndex).trim();
-      const wordIndex = precedingText ? precedingText.split(/\s+/).length : 0;
-      setWerewolfTranscriptProgress(wordIndex, `Speaking · ${selectedVoice?.name || "browser voice"}`);
-    };
-    utterance.onend = finish;
-    utterance.onerror = finish;
-    window.speechSynthesis.speak(utterance);
+    const stop = () => finish(false);
+    werewolfAudioStopper = stop;
+    werewolfPlaybackStatus = `Loading MP3: ${soundName}`;
+    setWerewolfTranscriptStatus(werewolfPlaybackStatus);
+    audio.addEventListener("ended", () => {
+      finish(true);
+    }, { once: true });
+    audio.addEventListener("error", () => {
+      if (werewolfCurrentAudio === audio) werewolfCurrentAudio = null;
+      if (werewolfAudioStopper === stop) werewolfAudioStopper = null;
+      clearTimeout(timeout);
+      settled = true;
+      reject(new Error(`Could not load ${soundName}.`));
+    }, { once: true });
+    audio.play().then(() => {
+      werewolfPlaybackStatus = `Playing MP3: ${soundName}`;
+      setWerewolfTranscriptStatus(werewolfPlaybackStatus);
+    }).catch((error) => {
+      if (werewolfCurrentAudio === audio) werewolfCurrentAudio = null;
+      if (werewolfAudioStopper === stop) werewolfAudioStopper = null;
+      clearTimeout(timeout);
+      settled = true;
+      reject(error);
+    });
   });
 }
-
-async function speakWerewolfLine(text, style = "calm", label = "Werewolf narration") {
+function setWerewolfTranscriptStatus(status) {
+  if (werewolfTranscriptState) {
+    werewolfTranscriptState.status = status;
+    updateWerewolfTranscriptOverlay();
+  }
+  const label = document.querySelector("#werewolf-countdown, #werewolf-discussion-countdown");
+  if (label) label.textContent = status;
+}
+async function speakWerewolfLine(text, style = "calm", label = "Werewolf narration", soundUrls = []) {
   if (!werewolfNarrationEnabled) return;
+  werewolfLastSoundRequest = { text, style, label, soundUrls: [...soundUrls] };
   beginWerewolfTranscript(text, label);
   try {
-    if (!werewolfAudioUnlocked) {
-      setWerewolfTranscriptProgress(-1, "Click Enable narrator audio on the host screen to start narration.");
-      const unlocked = await waitForWerewolfAudioUnlock();
-      if (!unlocked || !werewolfNarrationEnabled) return;
+    for (const url of soundUrls.filter(Boolean)) {
+      if (!werewolfNarrationEnabled) break;
+      werewolfTranscriptState.status = `Playing ${decodeURIComponent(url.split("/").at(-1))}…`;
+      updateWerewolfTranscriptOverlay();
+      const played = await playWerewolfSound(url);
+      if (!played) break;
     }
-    setWerewolfTranscriptProgress(-1, "Starting browser voice…");
-    if (werewolfNarrationEnabled) await speakLocalWerewolfLine(text, style);
   } catch (error) {
     showWerewolfNarrationError(error);
-    throw error;
+    latestNotice = { message: error.message, kind: "error" };
   } finally {
     finishWerewolfTranscript();
   }
 }
-
 function werewolfDiscussionTimeText(endsAt) {
   if (!endsAt) return "00:00";
   const seconds = Math.max(0, Math.ceil((Date.parse(endsAt || "") - Date.now()) / 1000));
@@ -1260,12 +1250,14 @@ function wireWerewolfDiscussionCountdown(werewolf, isHost) {
     const finishKey = `${werewolf.night}:${werewolf.winner}:${werewolf.deaths?.map((death) => death.participantId).join(",") || "won"}`;
     if (werewolfFinishAnnouncementKey !== finishKey) {
       werewolfFinishAnnouncementKey = finishKey;
-      const ending = [
-        werewolf.hunterNarration,
-        werewolf.nightFinishedGame ? werewolf.nightNarration : "",
-        werewolf.winNarration,
-      ].filter(Boolean).join(" ") || werewolf.outcome || `${werewolf.winner} wins.`;
-      speakWerewolfLine(ending, "calm", "Game result");
+      const ending = [werewolf.hunterNarration, werewolf.nightFinishedGame ? werewolf.nightNarration : "", werewolf.winNarration]
+        .filter(Boolean).join(" ") || werewolf.outcome || `${werewolf.winner} wins.`;
+      const sounds = [
+        werewolf.hunterSoundKey ? werewolfEventSound(werewolf.hunterSoundKey) : null,
+        ...(werewolf.nightFinishedGame ? (werewolf.nightSoundKeys || []).map(werewolfEventSound) : []),
+        werewolf.winSoundKey ? werewolfEventSound(werewolf.winSoundKey) : null,
+      ].filter(Boolean);
+      speakWerewolfLine(ending, "dramatic", "Game result", sounds);
     }
     return;
   }
@@ -1293,10 +1285,13 @@ function wireWerewolfDiscussionCountdown(werewolf, isHost) {
   if (werewolfDiscussionAnnouncementKey !== announcementKey) {
     werewolfDiscussionAnnouncementKey = announcementKey;
     const outcome = werewolf.nightNarration || werewolf.publicLog?.at(-1) || `Night ${werewolf.night}: the night is over.`;
+    const sounds = (werewolf.nightSoundKeys || []).map(werewolfEventSound).filter(Boolean);
+    sounds.push(werewolfSoundUrl("Voting.mp3"));
     speakWerewolfLine(
       `${outcome} Morning has come. You have two minutes to discuss and vote. If anyone has not voted when time runs out, the vote will be skipped.`,
       "calm",
       `Night ${werewolf.night} · Morning announcement`,
+      sounds,
     ).then(async () => {
       try {
         await api("/api/admin/minigames/werewolf/discussion/start", { method: "POST", body: "{}" });
@@ -1325,13 +1320,17 @@ function clearWerewolfAutomationTimers() {
 function updateWerewolfCountdown() {
   const label = document.querySelector("#werewolf-countdown");
   if (!label) return;
+  if (werewolfNarrationPending) {
+    label.textContent = werewolfPlaybackStatus || (werewolfAudioUnlocked ? "Preparing MP3 playback…" : "Click Enable sound playback to start the MP3.");
+    return;
+  }
   if (werewolfAdvancePending) {
     label.textContent = "The turn is ending…";
   } else if (werewolfAdvanceAt) {
     const seconds = Math.max(0, Math.ceil((werewolfAdvanceAt - Date.now()) / 1000));
     label.textContent = seconds ? `Narration finished. Advancing in ${seconds}…` : "Advancing to the next role…";
   } else {
-    label.textContent = "Playing the role narration…";
+    label.textContent = "Preparing the role sound…";
   }
 }
 
@@ -1366,7 +1365,6 @@ function startWerewolfNarration(step) {
   if (werewolfAutomationKey !== stepKey) {
     clearWerewolfAutomationTimers();
     stopWerewolfAudio();
-    window.speechSynthesis?.cancel();
     werewolfAutomationKey = stepKey;
     werewolfAdvancePending = false;
     werewolfNarrationPending = false;
@@ -1385,7 +1383,9 @@ function startWerewolfNarration(step) {
   const nightKey = String(step.night);
   if (werewolfNightCueKey !== nightKey) {
     const cue = `Night ${step.night} is beginning. Everyone, close your eyes and listen for your role.`;
-    speakWerewolfLine(cue, "calm", `Night ${step.night} begins`)
+    const sounds = [];
+    sounds.push(werewolfSoundUrl("Night Begins.mp3"));
+    speakWerewolfLine(cue, "calm", `Night ${step.night} begins`, sounds)
       .then(() => {
         werewolfNightCueKey = nightKey;
         werewolfNarrationPending = false;
@@ -1399,11 +1399,9 @@ function startWerewolfNarration(step) {
     updateWerewolfCountdown();
     return;
   }
-  const rolePrompt = step.actors?.length
-    ? werewolfNarrationLines[step.role] || `${step.name}, wake up and take your turn.`
-    : `${step.name}, close your eyes. Your card is in the center, so no player takes an action.`;
+  const rolePrompt = werewolfNarrationLines[step.role] || `${step.name}, wake up and take your turn.`;
   const narration = `Everyone, keep your eyes closed. ${rolePrompt} Everyone, close your eyes again.`;
-  speakWerewolfLine(narration, "calm", `Night ${step.night} · ${step.name} wakes`)
+  speakWerewolfLine(narration, "calm", `Night ${step.night} · ${step.name} wakes`, [werewolfRoleSound(step.role)])
     .then(() => startWerewolfActionWindow(stepKey))
     .catch((error) => {
       latestNotice = { message: error.message, kind: "error" };
@@ -1416,9 +1414,7 @@ function startWerewolfNarration(step) {
 function toggleWerewolfNarration() {
   werewolfNarrationEnabled = !werewolfNarrationEnabled;
   if (!werewolfNarrationEnabled) {
-    werewolfAudioUnlockWaiters.splice(0).forEach((resolve) => resolve(false));
     stopWerewolfAudio();
-    window.speechSynthesis?.cancel();
     if (werewolfTranscriptHideTimer) clearTimeout(werewolfTranscriptHideTimer);
     werewolfTranscriptHideTimer = null;
     werewolfTranscriptState = null;
@@ -1426,8 +1422,8 @@ function toggleWerewolfNarration() {
     const step = werewolfCurrentStep;
     if (step) startWerewolfActionWindow(`${step.night}:${step.role}`);
   }
-  const text = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
-  const pageToggle = document.querySelector("#werewolf-voice-toggle");
+  const text = werewolfNarrationEnabled ? "Mute narration sounds" : "Turn on narration sounds";
+  const pageToggle = document.querySelector("#werewolf-sound-toggle");
   const overlayToggle = document.querySelector("#werewolf-transcript-toggle");
   if (pageToggle) pageToggle.textContent = text;
   if (overlayToggle) overlayToggle.textContent = text;
@@ -1435,8 +1431,16 @@ function toggleWerewolfNarration() {
 
 function wireWerewolfAutomation(werewolf) {
   werewolfCurrentStep = werewolf.status === "night" ? werewolf.step : null;
-  const toggle = document.querySelector("#werewolf-voice-toggle");
-  if (toggle) toggle.textContent = werewolfNarrationEnabled ? "Mute voice narration" : "Turn on voice narration";
+  const enableAudio = document.querySelector("#werewolf-audio-enable");
+  if (enableAudio) enableAudio.onclick = async () => {
+    const enabled = await unlockWerewolfAudio();
+    latestNotice = enabled
+      ? { message: "Narration sound playback is enabled.", kind: "success" }
+      : { message: "The browser did not enable sound playback. Check the tab and system volume, then try again.", kind: "notice" };
+    await loadDashboard();
+  };
+  const toggle = document.querySelector("#werewolf-sound-toggle");
+  if (toggle) toggle.textContent = werewolfNarrationEnabled ? "Mute narration sounds" : "Turn on narration sounds";
   if (toggle) toggle.onclick = toggleWerewolfNarration;
   const transcriptToggle = document.querySelector("#werewolf-transcript-toggle");
   if (transcriptToggle) transcriptToggle.onclick = toggleWerewolfNarration;
@@ -1445,7 +1449,6 @@ function wireWerewolfAutomation(werewolf) {
     clearWerewolfAutomationTimers();
     if (werewolfAutomationKey) {
       stopWerewolfAudio();
-      window.speechSynthesis?.cancel();
     }
     werewolfAutomationKey = null;
     werewolfAdvancePending = false;
@@ -1464,9 +1467,9 @@ function renderWerewolfAdmin(werewolf, participants) {
   } else if (werewolf.status === "night") {
     const step = werewolf.step;
     const order = ["Doppelganger", "Knight", "Werewolf", "Henchman", "Vampire", "Seer", "Mason", "Couple", "Troublemaker", "Robber"];
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Automatic narration</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for active players to act.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><p class="notice" id="werewolf-countdown" role="status" aria-live="polite">Starting narration…</p><p class="subtle">Each role gets a 5 second action window after its spoken prompt. The game advances automatically; actions not submitted in time are skipped. Keep this host page open during Werewolf.</p><button class="button secondary small" id="werewolf-voice-toggle" type="button">Mute voice narration</button>${renderWerewolfVoicePicker()}<ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Night ${werewolf.night} · Automatic sounds</p><h2>${step ? `${escapeHtml(step.name)} wakes` : "Night actions"}</h2><p class="muted">${step ? `${step.actors.length ? `Waiting for active players to act.` : "No active players have this role."} ${step.requiredCount ? `${step.submittedCount}/${step.requiredCount} actions submitted.` : ""}` : "All night roles have acted."}</p><p class="notice" id="werewolf-countdown" role="status" aria-live="polite">Starting sound…</p><p class="subtle">A named sound plays for each turn. Each role has five seconds to act after its clip. Keep this host page open during Werewolf.</p><button class="button secondary small" id="werewolf-audio-enable" type="button">Enable sound playback</button><button class="button secondary small" id="werewolf-sound-toggle" type="button">Mute narration sounds</button><ol class="werewolf-order">${order.map((name) => `<li class="${step?.name === name ? "current" : ""}">${name}</li>`).join("")}</ol><div class="werewolf-public-log">${renderWerewolfPublicLog(werewolf)}</div><details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "day") {
-    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice. If anyone is still missing a vote when time expires, the vote is skipped.</p><p class="notice" id="werewolf-discussion-countdown" role="status">Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}</p>${renderWerewolfVoicePicker()}<div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
+    body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Day ${werewolf.night} · Discussion and vote</p><h2>Vote out one player</h2><p class="muted">${werewolf.votesSubmitted} of ${werewolf.votesRequired} living players have voted. The Mayor's vote counts twice. If anyone is still missing a vote when time expires, the vote is skipped.</p><p class="notice" id="werewolf-discussion-countdown" role="status">Discussion time remaining: ${werewolfDiscussionTimeText(werewolf.discussionEndsAt)}</p><button class="button secondary small" id="werewolf-audio-enable" type="button">Enable sound playback</button><button class="button secondary small" id="werewolf-sound-toggle" type="button">Mute narration sounds</button><div class="werewolf-alive-list">${werewolf.alivePlayers.map((player) => `<span>${escapeHtml(player.name)}</span>`).join("")}</div>${renderWerewolfPublicLog(werewolf)}<details class="werewolf-moderator-details"><summary>Role key</summary>${renderWerewolfAssignments(werewolf.roleAssignments)}</details></section></main>`;
   } else if (werewolf.status === "hunter") {
     body = `<main class="werewolf-layout"><section class="card werewolf-card"><p class="eyebrow">Hunter's last shot</p><h2>Waiting for the Hunter</h2><p class="muted">The voted-out Hunter chooses one living player on their own screen.</p>${renderWerewolfPublicLog(werewolf)}</section></main>`;
   } else if (werewolf.status === "finished") {
@@ -1514,10 +1517,6 @@ function renderWerewolfBiteStatus(you) {
 function wireWerewolfActions(isAdmin, werewolf) {
   if (isAdmin) wireWerewolfAutomation(werewolf);
   wireWerewolfDiscussionCountdown(werewolf, isAdmin);
-  document.querySelector("#werewolf-voice-select")?.addEventListener("change", (event) => {
-    werewolfVoicePreference = event.currentTarget.value;
-    localStorage.setItem("werewolf-voice-preference", werewolfVoicePreference);
-  });
   const send = async (button, endpoint, body, successMessage = "") => {
     button.disabled = true;
     try {
@@ -1829,15 +1828,15 @@ function wireAdminActions() {
         wheel.classList.remove("spinning");
         void wheel.offsetWidth;
         wheel.classList.add("spinning");
-        if (resultLabel) resultLabel.textContent = "The wheel is spinningâ€¦";
+        if (resultLabel) resultLabel.textContent = "The wheel is spinning…";
         await new Promise((resolve) => {
           wheel.addEventListener("animationend", resolve, { once: true });
           setTimeout(resolve, 5600);
         });
         if (resultLabel) {
           resultLabel.textContent = auction.phase === 2
-            ? `Round 2 auctioneer: ${auction.auctioneerName} â€” ${selectedGift.ownerName}'s opened gift is up!`
-            : `Auctioneer: ${auction.auctioneerName || selectedGift.ownerName} â€” their gift is up first!`;
+            ? `Round 2 auctioneer: ${auction.auctioneerName} — ${selectedGift.ownerName}'s opened gift is up!`
+            : `Auctioneer: ${auction.auctioneerName || selectedGift.ownerName} — their gift is up first!`;
         }
         await new Promise((resolve) => setTimeout(resolve, 1400));
       }
@@ -1977,7 +1976,7 @@ function renderPlayerAuction(state) {
     if (state.gameComplete) {
       return `<div class="card"><p class="eyebrow">Game complete</p><h2>Round 2 is finished</h2><p class="muted">Everyone has received their final gift.</p></div>`;
     }
-    return `<div class="card"><p class="eyebrow">${state.gamePhase === 2 ? "Round 2 Â· opened gifts" : "On the block"}</p><h2>Waiting for the admin</h2><p class="muted">The next gift will appear here when the admin starts an auction.</p></div>`;
+    return `<div class="card"><p class="eyebrow">${state.gamePhase === 2 ? "Round 2 · opened gifts" : "On the block"}</p><h2>Waiting for the admin</h2><p class="muted">The next gift will appear here when the admin starts an auction.</p></div>`;
   }
   const finalBidLocked = auction.kind === "final" &&
     auction.highBids.some((highBid) => highBid.isCurrentBidder);
@@ -2006,7 +2005,7 @@ function renderPlayerAuction(state) {
         <p class="gift-owner">${auction.kind === "final"
           ? "Final gift"
           : auction.phase === 2
-            ? `Opened gift${gift.ownerName ? ` Â· from ${escapeHtml(gift.ownerName)}` : ""}`
+            ? `Opened gift${gift.ownerName ? ` · from ${escapeHtml(gift.ownerName)}` : ""}`
             : "Gift on the block"}</p>
         <h3>${escapeHtml(gift.hint)}</h3>
         ${bidBonus > 0 ? `<p class="bid-bonus" role="status">Your drawn-person advantage: +$${bidBonus} on this gift only. If you win, only the amount above $${bidBonus} is deducted; unused bonus does not carry over.</p>` : ""}
@@ -2040,7 +2039,7 @@ function renderPlayerAuction(state) {
     : "";
   return `
     <section class="card auction-card player-auction" data-auction-kind="${auction.kind}">
-      <p class="eyebrow">Round ${state.gamePhase} Â· Auction ${state.phaseAuctionNumber}</p>
+      <p class="eyebrow">Round ${state.gamePhase} · Auction ${state.phaseAuctionNumber}</p>
       <h2>${auction.phase === 2 ? "Opened gift auction" : auction.kind === "final" ? "The final two gifts" : "Your next chance"}</h2>
       <p class="auction-status">The opening bid is $50. After that, raise the current bid by any whole-dollar amount.</p>
       ${auction.phase === 2 ? `<p class="notice">Round 2 winners replace their Round 1 gift. Your remaining balance carries over.</p>` : ""}
@@ -2338,7 +2337,7 @@ async function closeAuctionFromButton(button, endpoint, cardSelector) {
       ).join("; ")
       : "No bids this auction, so no gift was awarded.";
     const penaltySummary = result.auction.penalties.length
-      ? ` Penalties: ${result.auction.penalties.map((entry) => `${entry.participantName} âˆ’$${entry.amount}`).join(", ")}.`
+      ? ` Penalties: ${result.auction.penalties.map((entry) => `${entry.participantName} &#8722;$${entry.amount}`).join(", ")}.`
       : "";
     latestNotice = { message: `${summary}${penaltySummary}`, kind: "success" };
     await loadDashboard();

@@ -7,3 +7,7 @@
     at process.runNextTicks [as _tickCallback] (node:internal/process/task_queues:68:3)
     at Function.runMain (pkg/prelude/bootstrap.js:2071:13)
     at node:internal/main/run_main_module:36:49
+2026-12-21T17:32:51.796Z Starting app (packaged=true, port=3000, data=C:\Users\Ulric\Downloads\Programming\Secret Santa Auction\dist\data).
+2026-12-21T17:32:51.907Z Listening on port 3000.
+2026-12-21T18:09:44.278Z Starting app (packaged=true, port=3000, data=C:\Users\Ulric\Downloads\Programming\Secret Santa Auction\dist\data).
+2026-12-21T18:09:44.353Z Listening on port 3000.

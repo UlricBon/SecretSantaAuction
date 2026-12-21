@@ -11,7 +11,8 @@
   "bin": "server.js",
   "pkg": {
     "assets": [
-      "public/**/*"
+      "public/**/*",
+      "Sounds/**/*"
     ]
   },
   "engines": {

@@ -143,9 +143,13 @@ function createWerewolfGame() {
     discussionEndsAt: null,
     nightEvents: [],
     nightNarration: "",
+    nightSoundKeys: [],
     nightFinishedGame: false,
     winNarration: "",
+    winSoundKey: "",
     hunterNarration: "",
+    hunterSoundKey: "",
+    voteSoundKey: "",
     nightStepIndex: -1,
     actions: {},
     pendingWolfTarget: null,
@@ -463,6 +467,7 @@ function checkWinner(werewolf) {
     werewolf.outcome = "No players remain.";
     werewolf.winnerIds = [];
     werewolf.winNarration = randomNarration(WIN_NARRATION.noTeam);
+    werewolf.winSoundKey = "No team";
     return;
   }
   const actualWolves = alive.filter((id) => werewolf.playerRoles[id] === "werewolf").length;
@@ -474,12 +479,14 @@ function checkWinner(werewolf) {
     werewolf.outcome = "All Werewolves are gone. The Village wins.";
     werewolf.winnerIds = [];
     werewolf.winNarration = randomNarration(WIN_NARRATION.Village);
+    werewolf.winSoundKey = "Village Won";
   } else if (wolves > 0 && wolves >= alive.length - wolves) {
     werewolf.status = "finished";
     werewolf.winner = "Werewolves";
     werewolf.outcome = "The Werewolves equal or outnumber the other living players.";
     werewolf.winnerIds = [];
     werewolf.winNarration = randomNarration(WIN_NARRATION.Werewolves);
+    werewolf.winSoundKey = "Werewolf Won";
   } else if (vampires > 0 && vampires >= alive.length - vampires) {
     werewolf.status = "finished";
     werewolf.winner = "Vampires";
@@ -487,6 +494,7 @@ function checkWinner(werewolf) {
     // Bitten players join the Vampire team but only the original Vampire earns the win.
     werewolf.winnerIds = [...werewolf.originalVampireIds];
     werewolf.winNarration = randomNarration(WIN_NARRATION.Vampires);
+    werewolf.winSoundKey = "Vampire Won";
   }
 }
 
@@ -547,23 +555,31 @@ function resolveNight(werewolf, participants) {
   const hasVampireKill = vampireKillTargets.some((id) => deaths.primaryIds.includes(id));
   wasProtected ||= targetIds.some((id) => werewolf.protectedIds.includes(id));
   const narration = [];
-  if (hasVampireKill) narration.push(randomNarration(NIGHT_NARRATION.vampireKill));
-  else if (hasWerewolfKill) narration.push(randomNarration(NIGHT_NARRATION.werewolfKill));
-  else if (!deaths.primaryIds.length && wasProtected) narration.push(randomNarration(NIGHT_NARRATION.protected));
-  else if (!deaths.primaryIds.length && !vampireBiteTargets.length) narration.push(randomNarration(NIGHT_NARRATION.noDeath));
+  const soundKeys = [];
+  if (hasVampireKill) { narration.push(randomNarration(NIGHT_NARRATION.vampireKill)); soundKeys.push("Vampire Kill"); }
+  else if (hasWerewolfKill) { narration.push(randomNarration(NIGHT_NARRATION.werewolfKill)); soundKeys.push("Werewolf Kill"); }
+  else if (!deaths.primaryIds.length && wasProtected) { narration.push(randomNarration(NIGHT_NARRATION.protected)); soundKeys.push("Knight Defend"); }
+  else if (!deaths.primaryIds.length && !vampireBiteTargets.length) { narration.push(randomNarration(NIGHT_NARRATION.noDeath)); soundKeys.push("No Kill"); }
   const primaryNames = deaths.primaryIds.map((id) => werewolf.playerNames[id] || "A villager");
   const coupledNames = deaths.coupledIds.map((id) => werewolf.playerNames[id] || "A villager");
   if (primaryNames.length) narration.push(`The victim${primaryNames.length > 1 ? "s were" : " was"} ${primaryNames.join(" and ")}.`);
   if (coupledNames.length) {
     narration.push(randomNarration(NIGHT_NARRATION.couple));
+    soundKeys.push("Couple's Death");
     narration.push(`Their partner${coupledNames.length > 1 ? "s were" : " was"} ${coupledNames.join(" and ")}.`);
   }
   if (vampireBiteTargets.length) {
     narration.push(randomNarration(NIGHT_NARRATION.vampireBite));
+    soundKeys.push("Vampire Bite");
     narration.push(`The bitten villager${vampireBiteTargets.length > 1 ? "s are" : " is"} ${vampireBiteTargets.map((id) => werewolf.playerNames[id] || "a villager").join(" and ")}.`);
   }
-  if (werewolf.nightEvents?.includes("doppelganger")) narration.push(randomNarration(NIGHT_NARRATION.doppelganger));
+  if (werewolf.nightEvents?.includes("doppelganger")) {
+    narration.push(randomNarration(NIGHT_NARRATION.doppelganger));
+    soundKeys.push("Doppleganger");
+  }
   werewolf.nightNarration = narration.join(" ");
+  werewolf.nightSoundKeys = soundKeys;
+  werewolf.voteSoundKey = "";
   werewolf.publicLog.push(deaths.names.length ? `Night ${werewolf.night}: ${deaths.names.join(", ")} died.` : `Night ${werewolf.night}: no one died.`);
   werewolf.actions = {};
   werewolf.pendingWolfTarget = null;
@@ -621,6 +637,7 @@ function resolveDayVote(werewolf, participants) {
   if (missingVotes) {
     werewolf.publicLog.push("The two minute discussion ended before everyone voted. The vote was skipped; nobody was eliminated.");
     werewolf.votes = {};
+    werewolf.voteSoundKey = "No Votes";
     werewolf.discussionEndsAt = null;
     beginNextNight(werewolf, participants);
     return { eliminatedIds: [], skipped: true };
@@ -645,6 +662,7 @@ function resolveDayVote(werewolf, participants) {
   if (!maxVotes || topTargets.length !== 1) {
     werewolf.publicLog.push(maxVotes ? "Day vote tied. Nobody was voted out." : "The players voted for no one. Nobody was voted out.");
     werewolf.votes = {};
+    werewolf.voteSoundKey = maxVotes ? "No Vote" : "No Votes";
     checkWinner(werewolf);
     if (werewolf.status !== "finished") beginNextNight(werewolf, participants);
     return { eliminatedIds: [], winner: werewolf.winner };
@@ -658,6 +676,7 @@ function resolveDayVote(werewolf, participants) {
     werewolf.outcome = `${werewolf.playerNames[votedOutId]} was voted out. The Tanner wins!`;
     werewolf.nightNarration = randomNarration(NIGHT_NARRATION.tanner);
     werewolf.winNarration = werewolf.nightNarration;
+    werewolf.winSoundKey = "Tanner";
     werewolf.deaths.push({ participantId: votedOutId, participantName: werewolf.playerNames[votedOutId], role: votedRole, cause: "vote", night: werewolf.night });
     werewolf.aliveIds = werewolf.aliveIds.filter((id) => id !== votedOutId);
     return { eliminatedIds: [votedOutId], winner: werewolf.winner };
@@ -671,6 +690,7 @@ function resolveDayVote(werewolf, participants) {
       werewolf.winner = "Village";
       werewolf.outcome = "The Hunter was voted out and no living player remains to target.";
       werewolf.winNarration = randomNarration(WIN_NARRATION.Village);
+      werewolf.winSoundKey = "Village Won";
       return { eliminatedIds: deaths.killedIds, winner: werewolf.winner };
     }
     werewolf.status = "hunter";
@@ -689,7 +709,10 @@ function hunterShoot(werewolf, participants, targetId) {
   werewolf.publicLog.push(`The Hunter took down ${deaths.names.join(", ")}.`);
   werewolf.hunterId = null;
   checkWinner(werewolf);
-  if (werewolf.status === "finished") werewolf.hunterNarration = randomNarration(WIN_NARRATION.hunter);
+  if (werewolf.status === "finished") {
+    werewolf.hunterNarration = randomNarration(WIN_NARRATION.hunter);
+    werewolf.hunterSoundKey = "Hunter";
+  }
   if (werewolf.status !== "finished") beginNextNight(werewolf, participants);
   return { eliminatedIds: deaths.killedIds, winner: werewolf.winner };
 }
@@ -701,7 +724,9 @@ function beginNextNight(werewolf, participants) {
   werewolf.nightEvents = [];
   werewolf.nightFinishedGame = false;
   werewolf.winNarration = "";
+  werewolf.winSoundKey = "";
   werewolf.hunterNarration = "";
+  werewolf.hunterSoundKey = "";
   werewolf.nightStepIndex = -1;
   werewolf.actions = {};
   for (const bite of werewolf.pendingBites.filter((entry) => entry.transformAtNight <= werewolf.night)) {
@@ -747,9 +772,13 @@ function snapshotWerewolf(werewolf, participants, { isAdmin = false, participant
     winnerPlayers: werewolf.winnerIds.map((id) => ({ id, name: werewolf.playerNames[id] || "Player" })),
     outcome: werewolf.outcome,
     nightNarration: werewolf.nightNarration || "",
+    nightSoundKeys: werewolf.nightSoundKeys || [],
     nightFinishedGame: Boolean(werewolf.nightFinishedGame),
     winNarration: werewolf.winNarration || "",
+    winSoundKey: werewolf.winSoundKey || "",
     hunterNarration: werewolf.hunterNarration || "",
+    hunterSoundKey: werewolf.hunterSoundKey || "",
+    voteSoundKey: werewolf.voteSoundKey || "",
     deaths: werewolf.deaths.map((death) => ({ ...death })),
     targetOptions: werewolf.aliveIds.map((id) => ({ id, name: werewolf.playerNames[id] || "Player" })),
   };
