@@ -33,7 +33,7 @@ body {
 .werewolf-role-row,
 .werewolf-alive-list span,
 .werewolf-moderator-details,
-.mind-resource-bar > span,
+.mind-resource-bar>span,
 .mind-progress,
 .mind-play-history li,
 .letter-jam-board-wrap,
@@ -105,11 +105,30 @@ body {
   background: #2b3930;
 }
 
-.error { background: #3d2928; color: #ffb4a8; }
-.success { background: #20392a; color: #a9e0b5; }
-.notice { background: #39321f; color: #f0d48c; }
-.readiness.ready { background: #20392a; color: #a9e0b5; }
-.readiness.pending { background: #39321f; color: #f0d48c; }
+.error {
+  background: #3d2928;
+  color: #ffb4a8;
+}
+
+.success {
+  background: #20392a;
+  color: #a9e0b5;
+}
+
+.notice {
+  background: #39321f;
+  color: #f0d48c;
+}
+
+.readiness.ready {
+  background: #20392a;
+  color: #a9e0b5;
+}
+
+.readiness.pending {
+  background: #39321f;
+  color: #f0d48c;
+}
 
 .jeopardy-cell,
 .jeopardy-cell:disabled,
@@ -130,8 +149,14 @@ body {
   border-color: var(--line);
 }
 
-.jeopardy-cell:not(:disabled) { color: var(--gold); }
-.jeopardy-cell.selected { background: #3b3322; }
+.jeopardy-cell:not(:disabled) {
+  color: var(--gold);
+}
+
+.jeopardy-cell.selected {
+  background: #3b3322;
+}
+
 .mini-game-tile,
 .werewolf-center-cards span,
 .mind-hand-card-button,
@@ -140,22 +165,50 @@ body {
   background: linear-gradient(145deg, #26332a, #1b251f);
   color: var(--forest);
 }
+
 .werewolf-center-cards span,
 .mind-resource-bar strong,
 .mind-reveal-card strong,
-.mind-play-history li > strong,
+.mind-play-history li>strong,
 .mind-hand-card-button strong,
 .letter-jam-slot strong,
-.letter-jam-card strong { color: var(--gold); }
-.werewolf-role-count { color: var(--forest); }
-.auction-gift { background: rgb(34 45 38 / 85%); }
+.letter-jam-card strong {
+  color: var(--gold);
+}
+
+.werewolf-role-count {
+  color: var(--forest);
+}
+
+.auction-gift {
+  background: rgb(34 45 38 / 85%);
+}
+
 .high-bid-highlight,
-.bid-bonus { color: #f0d48c; }
-.player-hero { background: #1d3326; color: var(--forest); }
-.player-hero .muted { color: #c0cec4; }
-.result-banner { color: #b8e2bd; }
-.join-qr { background: white; }
-.jeopardy-youtube-embed { background: #080b09; }
+.bid-bonus {
+  color: #f0d48c;
+}
+
+.player-hero {
+  background: #1d3326;
+  color: var(--forest);
+}
+
+.player-hero .muted {
+  color: #c0cec4;
+}
+
+.result-banner {
+  color: #b8e2bd;
+}
+
+.join-qr {
+  background: white;
+}
+
+.jeopardy-youtube-embed {
+  background: #080b09;
+}
 
 * {
   box-sizing: border-box;
@@ -640,7 +693,7 @@ p {
   margin: 0;
 }
 
-.participant-detail-content p + p {
+.participant-detail-content p+p {
   margin-top: 8px;
 }
 
@@ -976,8 +1029,8 @@ button.jeopardy-cell:hover:not(:disabled) {
   border-radius: 12px;
 }
 
-.jeopardy-edit-category > legend,
-.jeopardy-edit-question > legend {
+.jeopardy-edit-category>legend,
+.jeopardy-edit-question>legend {
   padding: 0 8px;
   color: var(--forest);
   font-weight: 700;
@@ -1073,7 +1126,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   gap: 4px;
 }
 
-.mini-game-info > span,
+.mini-game-info>span,
 .mini-game-status {
   color: var(--muted);
   font-size: 0.86rem;
@@ -1129,7 +1182,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   background: #fffefa;
 }
 
-.werewolf-setup-summary > span,
+.werewolf-setup-summary>span,
 .werewolf-setup-summary small {
   color: var(--muted);
 }
@@ -1187,7 +1240,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   gap: 4px;
 }
 
-.werewolf-role-copy > span,
+.werewolf-role-copy>span,
 .werewolf-count-label {
   color: var(--muted);
   font-size: 0.84rem;
@@ -1292,7 +1345,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   margin-top: 12px;
 }
 
-.werewolf-role-assignments > div {
+.werewolf-role-assignments>div {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto 65px;
   gap: 12px;
@@ -1300,7 +1353,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   border-bottom: 1px solid var(--line);
 }
 
-.werewolf-role-assignments > div > span:last-child {
+.werewolf-role-assignments>div>span:last-child {
   color: var(--muted);
   font-size: 0.84rem;
   text-align: right;
@@ -1313,7 +1366,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   margin: 16px 0;
 }
 
-.mind-resource-bar > span {
+.mind-resource-bar>span {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1391,7 +1444,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   line-height: 1;
 }
 
-.mind-reveal-card > span:last-child {
+.mind-reveal-card>span:last-child {
   font-size: 1.08rem;
   font-weight: 700;
 }
@@ -1405,9 +1458,19 @@ button.jeopardy-cell:hover:not(:disabled) {
 }
 
 @keyframes mindCardReveal {
-  0% { opacity: 0; transform: perspective(800px) rotateY(88deg) translateY(14px) scale(0.88); }
-  60% { opacity: 1; transform: perspective(800px) rotateY(-8deg) translateY(-4px) scale(1.03); }
-  100% { transform: perspective(800px) rotateY(0) translateY(0) scale(1); }
+  0% {
+    opacity: 0;
+    transform: perspective(800px) rotateY(88deg) translateY(14px) scale(0.88);
+  }
+
+  60% {
+    opacity: 1;
+    transform: perspective(800px) rotateY(-8deg) translateY(-4px) scale(1.03);
+  }
+
+  100% {
+    transform: perspective(800px) rotateY(0) translateY(0) scale(1);
+  }
 }
 
 .mind-progress {
@@ -1459,7 +1522,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   background: #fffefa;
 }
 
-.mind-play-history li > strong {
+.mind-play-history li>strong {
   color: #9b6712;
   font-family: Georgia, serif;
   font-size: 1.5rem;
@@ -1551,7 +1614,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   background: #fffefa;
 }
 
-.letter-jam-board-wrap > .eyebrow {
+.letter-jam-board-wrap>.eyebrow {
   margin-bottom: 14px;
 }
 
@@ -1829,7 +1892,7 @@ button.jeopardy-cell:hover:not(:disabled) {
   font-size: 1rem;
 }
 
-.auction-gift + .auction-gift {
+.auction-gift+.auction-gift {
   margin-top: 10px;
 }
 
@@ -1959,8 +2022,13 @@ button.jeopardy-cell:hover:not(:disabled) {
 }
 
 @keyframes wheel-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(var(--spin-rotation)); }
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(var(--spin-rotation));
+  }
 }
 
 .result-banner {
@@ -2092,6 +2160,7 @@ button.jeopardy-cell:hover:not(:disabled) {
 }
 
 @media (max-width: 780px) {
+
   .login-layout,
   .dashboard-grid {
     grid-template-columns: 1fr;
@@ -2177,7 +2246,7 @@ button.jeopardy-cell:hover:not(:disabled) {
     padding: 20px 16px;
   }
 
-  .letter-jam-deal-controls > .button {
+  .letter-jam-deal-controls>.button {
     width: 100%;
   }
 
@@ -2384,6 +2453,7 @@ button.jeopardy-cell:hover:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   *,
   *::before,
   *::after {
@@ -2404,7 +2474,7 @@ button.jeopardy-cell:hover:not(:disabled) {
 .werewolf-role-row,
 .werewolf-alive-list span,
 .werewolf-moderator-details,
-.mind-resource-bar > span,
+.mind-resource-bar>span,
 .mind-progress,
 .mind-play-history li,
 .letter-jam-board-wrap,
@@ -2417,11 +2487,19 @@ button.jeopardy-cell:hover:not(:disabled) {
   border-color: var(--line);
 }
 
-.mini-game-tile:hover { background: #222f27 !important; }
+.mini-game-tile:hover {
+  background: #222f27 !important;
+}
+
 .mini-game-tile strong,
-.mini-game-tile .mini-game-info strong { color: #e5eee8; }
-.mini-game-tile .mini-game-info > span,
-.mini-game-tile .mini-game-status { color: #aab8ae; }
+.mini-game-tile .mini-game-info strong {
+  color: #e5eee8;
+}
+
+.mini-game-tile .mini-game-info>span,
+.mini-game-tile .mini-game-status {
+  color: #aab8ae;
+}
 
 .button.secondary,
 .button.edit,
@@ -2433,7 +2511,10 @@ button.jeopardy-cell:hover:not(:disabled) {
 }
 
 .button.secondary:hover:not(:disabled),
-.button.edit:hover:not(:disabled) { background: #304034 !important; }
+.button.edit:hover:not(:disabled) {
+  background: #304034 !important;
+}
+
 .field input,
 .field select,
 .jeopardy-edit-question textarea,
@@ -2466,22 +2547,78 @@ button.jeopardy-cell:hover:not(:disabled) {
   border-color: #45564a;
 }
 
-.error { background: #3b2827 !important; color: #ffc0b5; }
-.success, .readiness.ready { background: #20372a !important; color: #b4e4bd; }
-.notice, .readiness.pending { background: #39311f !important; color: #f0d48c; }
-.jeopardy-cell { background: #30291c !important; color: #f0d48c; }
-.jeopardy-cell:disabled, .jeopardy-cell.used { background: #252a26 !important; color: #78877d; }
-.jeopardy-answer-reveal.correct, .jeopardy-buzzer, .letter-jam-result { background: #20372a !important; }
-.jeopardy-answer-reveal.host-award, .letter-jam-result.incorrect { background: #39311f !important; }
-.jeopardy-answer-reveal.incorrect { background: #3b2827 !important; }
-.auction-gift { background: #202a23 !important; }
-.auction-gift.current-high-bid { background: #39311f !important; }
-.player-hero { background: #1d3326 !important; }
+.error {
+  background: #3b2827 !important;
+  color: #ffc0b5;
+}
+
+.success,
+.readiness.ready {
+  background: #20372a !important;
+  color: #b4e4bd;
+}
+
+.notice,
+.readiness.pending {
+  background: #39311f !important;
+  color: #f0d48c;
+}
+
+.jeopardy-cell {
+  background: #30291c !important;
+  color: #f0d48c;
+}
+
+.jeopardy-cell:disabled,
+.jeopardy-cell.used {
+  background: #252a26 !important;
+  color: #78877d;
+}
+
+.jeopardy-answer-reveal.correct,
+.jeopardy-buzzer,
+.letter-jam-result {
+  background: #20372a !important;
+}
+
+.jeopardy-answer-reveal.host-award,
+.letter-jam-result.incorrect {
+  background: #39311f !important;
+}
+
+.jeopardy-answer-reveal.incorrect {
+  background: #3b2827 !important;
+}
+
+.auction-gift {
+  background: #202a23 !important;
+}
+
+.auction-gift.current-high-bid {
+  background: #39311f !important;
+}
+
+.player-hero {
+  background: #1d3326 !important;
+}
+
 .brand-mark,
 .wheel-hub,
-.mini-game-icon { background: #355a43 !important; color: #f0d48c !important; }
-.jeopardy-category { background: #263a2d !important; color: #e5eee8 !important; border-color: #526b58 !important; }
-.button { color: #f4f7f4; }
+.mini-game-icon {
+  background: #355a43 !important;
+  color: #f0d48c !important;
+}
+
+.jeopardy-category {
+  background: #263a2d !important;
+  color: #e5eee8 !important;
+  border-color: #526b58 !important;
+}
+
+.button {
+  color: #f4f7f4;
+}
+
 .button:not(.secondary):not(.edit):not(.danger):not(.bidding):not(.werewolf-audio-enable):not(.werewolf-transcript-retry) {
   background-color: #355a43;
 }
